@@ -56,6 +56,23 @@ describe("TailscaleApiClient", () => {
     );
   });
 
+  test("only webhook collection operations use the tailnet path", async () => {
+    const client = createClient();
+    await client.listWebhooks();
+    await client.createWebhook({ endpointUrl: "https://example.com" });
+    await client.deleteWebhook("id/1");
+    await client.testWebhook("id/1");
+
+    expect(
+      requests.map(({ url, init }) => [init?.method, new URL(url).pathname]),
+    ).toEqual([
+      ["GET", "/api/v2/tailnet/-/webhooks"],
+      ["POST", "/api/v2/tailnet/-/webhooks"],
+      ["DELETE", "/api/v2/webhooks/id%2F1"],
+      ["POST", "/api/v2/webhooks/id%2F1/test"],
+    ]);
+  });
+
   test("sets device routes with POST because the API replaces enabled routes", async () => {
     const client = createClient();
 

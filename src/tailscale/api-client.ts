@@ -174,21 +174,15 @@ export class TailscaleApiClient {
   }
 
   async deleteWebhook(webhookId: string): Promise<ApiResult<unknown>> {
-    return this.request(
-      `/tailnet/${this.tailnet}/webhooks/${encodeURIComponent(webhookId)}`,
-      {
-        method: "DELETE",
-      },
-    );
+    return this.request(`/webhooks/${encodeURIComponent(webhookId)}`, {
+      method: "DELETE",
+    });
   }
 
   async testWebhook(webhookId: string): Promise<ApiResult<unknown>> {
-    return this.request(
-      `/tailnet/${this.tailnet}/webhooks/${encodeURIComponent(webhookId)}/test`,
-      {
-        method: "POST",
-      },
-    );
+    return this.request(`/webhooks/${encodeURIComponent(webhookId)}/test`, {
+      method: "POST",
+    });
   }
 
   async setDeviceTags(
