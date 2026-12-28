@@ -203,29 +203,76 @@ fn load_settings() -> Result<HashMap<String, String>> {
     let path = explicit
         .as_deref()
         .unwrap_or_else(|| std::ffi::OsStr::new(".env"));
+    match std::fs::read_to_string(path) {
+        Ok(contents) => parse_settings(&contents, explicit.is_some()),
+        Err(e) if explicit.is_none() => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("Warning: cannot read optional .env file");
+            }
+            Ok(HashMap::new())
+        }
+        Err(_) => bail!("Cannot load environment file"),
+    }
+}
+
+fn parse_settings(contents: &str, strict: bool) -> Result<HashMap<String, String>> {
+    // Only a quote at the start of a value can open a multiline string.
+    let entry = regex::Regex::new(
+        r#"(?mx)
+        \A (?:export[\x20\t]+)? ([\w.-]+) [\x20\t]* (?:=|:[\x20\t]+) [\x20\t]*
+        (
+            "(?:[^"\\]|\\.)*"
+          | '(?:[^'\\]|\\.)*'
+          | `[^`]*`
+          | (?:[^"'`\#\s][^\#\r\n]*)?
+        )
+        [\x20\t]* (?:\#.*)? \r? $"#,
+    )?;
     let mut settings = HashMap::new();
-    let entries = match dotenvy::from_path_iter(path) {
-        Ok(entries) => entries,
-        Err(dotenvy::Error::Io(e))
-            if explicit.is_none() && e.kind() == std::io::ErrorKind::NotFound =>
-        {
-            return Ok(settings);
-        }
-        Err(_) => bail!("Cannot open environment file"),
-    };
-    for entry in entries {
-        match entry {
-            Ok((key, value)) => {
-                settings.entry(key).or_insert(value);
+    let mut rest = contents.trim_start_matches('\u{feff}').trim_start();
+    while !rest.is_empty() {
+        if !rest.starts_with('#') {
+            if let Some(m) = entry.captures(rest) {
+                let raw = m[2].trim_end();
+                let value = match raw.as_bytes().first() {
+                    Some(b'"') => raw[1..raw.len() - 1]
+                        .replace("\\n", "\n")
+                        .replace("\\r", "\r"),
+                    Some(b'\'' | b'`') => raw[1..raw.len() - 1].to_owned(),
+                    _ if strict && raw.contains(char::is_whitespace) => {
+                        bail!("Cannot load environment file")
+                    }
+                    _ => raw.to_owned(),
+                };
+                settings.entry(m[1].to_owned()).or_insert(value);
+                rest = rest[m[0].len()..].trim_start();
+                continue;
             }
-            Err(dotenvy::Error::LineParse(..)) if explicit.is_none() => {
-                eprintln!("Warning: skipped malformed .env entry")
-            }
-            Err(_) => bail!("Cannot load environment file"),
+            ensure!(!strict, "Cannot load environment file");
+            eprintln!("Warning: skipped malformed .env entry");
         }
+        rest = rest
+            .split_once('\n')
+            .map_or("", |(_, tail)| tail.trim_start());
     }
     Ok(settings)
 }
+
+#[test]
+fn dotenv_quotes_do_not_hide_following_settings() {
+    let file =
+        "\u{feff}MOTD=Don't panic\r\nTAILSCALE_TAILNET=chosen\nB=it's\nMULTI=\"a\nb\" # comment\n";
+    let settings = parse_settings(file, false).unwrap();
+    assert_eq!(settings["MOTD"], "Don't panic");
+    assert_eq!(settings["TAILSCALE_TAILNET"], "chosen");
+    assert_eq!(settings["MULTI"], "a\nb");
+    assert!(parse_settings("BROKEN='unterminated", true).is_err());
+    assert_eq!(
+        parse_settings("\u{feff}KEY=value", true).unwrap()["KEY"],
+        "value"
+    );
+}
+
 fn setting(key: &str, default: &str) -> String {
     env::var(key)
         .ok()

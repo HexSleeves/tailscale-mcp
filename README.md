@@ -36,6 +36,8 @@ cargo build --release --locked
 
 Set the OAuth client ID and secret or `TAILSCALE_API_KEY` in the process environment or a local `.env` file. In a desktop MCP client, use the absolute executable path as the command and pass credentials through the client's environment. For HTTP set `MCP_HTTP_BEARER_TOKEN` to a separate token of at least 32 characters and run the binary with `--http --host 127.0.0.1 --port 3000`. Browser requests require an exact origin in `MCP_ALLOWED_ORIGINS`.
 
+The Rust server reads its own settings from the process environment first, then from the local `.env`. Set `DOTENV_CONFIG_PATH` to require a specific file. In that mode, quote values containing spaces and fix malformed entries before startup. File values are literal, with no variable substitution. Set proxy and CLI environment variables in the parent process because the server keeps file settings private.
+
 Build the local image with `docker build -f Dockerfile.rust -t tailscale-mcp:rust-local .`. It runs as a non-root user and uses stdio by default. The image has no Tailscale CLI. For host network status, local peers, ping and local network changes, run the native binary on a machine with the CLI installed. If the CLI fails, Rust reports a status error instead of returning tailnet settings as network status.
 
 ## Table of Contents
