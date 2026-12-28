@@ -185,7 +185,7 @@ Pushing a `v*` tag triggers the release workflow which:
 
 - Publishes the package to npm (`@hexsleeves/tailscale-mcp-server`).
 - Builds and pushes Docker images to Docker Hub (`hexsleeves/tailscale-mcp-server`) and GHCR (`ghcr.io/hexsleeves/tailscale-mcp-server`).
-- Attaches the tested Linux x86-64 Rust archive and SHA256SUMS to the GitHub release.
+- Attaches the Linux x86-64, macOS arm64 and Windows x86-64 Rust archives and SHA256SUMS to the GitHub release.
 
 The workflow is idempotent: it skips the npm publish step if the version already exists on the registry.
 

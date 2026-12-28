@@ -4,6 +4,19 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [2.0.0]
+
+### Migration
+
+- Rust is the default native and container server. Existing npm clients keep the TypeScript implementation. To migrate, replace the npx command and package arguments with the path to the Rust executable.
+- Containers start in stdio mode. For HTTP, set `MCP_TRANSPORT=http` and a separate bearer token of at least 32 characters. The Compose examples configure the listener and health check.
+- The distroless image has no Tailscale CLI. Run the native binary on the host for CLI operations. Pass proxy and child process variables through the environment.
+
+### Added
+
+- Native packages for Linux x86-64, macOS Apple silicon and Windows x86-64 with SHA-256 checksums.
+- Device inventory and connectivity diagnostics, with authenticated HTTP and stdio checks for MCP 2025-11-25 and 2026-07-28.
+
 ## [1.4.0] - 2026-12-28
 
 ### Added

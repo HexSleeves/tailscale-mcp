@@ -19,6 +19,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  native:
+    uses: ./.github/workflows/native.yml
+    with:
+      ref: ${{ github.sha }}
+
   rust:
     name: Rust server
     runs-on: ubuntu-latest

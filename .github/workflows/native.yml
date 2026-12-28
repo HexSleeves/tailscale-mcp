@@ -1,0 +1,56 @@
+name: Native packages
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux-x86_64
+          - runner: macos-15
+            platform: macos-arm64
+          - runner: windows-latest
+            platform: windows-x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Check native MCP response
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os, subprocess, tomllib
+          exe = "target/release/tailscale-mcp-server" + (".exe" if os.name == "nt" else "")
+          meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
+          request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                     "params": {"_meta": meta, "name": "get_version_info", "arguments": {}}}
+          output = subprocess.check_output([exe, "--stdio"], input=json.dumps(request)+"\n",
+                                           env=dict(os.environ, TAILSCALE_API_KEY="fixture"), text=True, timeout=15)
+          version = tomllib.load(open("Cargo.toml", "rb"))["package"]["version"]
+          assert json.loads(output)["result"]["structuredContent"]["version"] == version
+          PY
+      - if: runner.os != 'Windows'
+        run: tar -czf tailscale-mcp-server-${{ matrix.platform }}.tar.gz -C target/release tailscale-mcp-server
+      - if: runner.os == 'Windows'
+        run: Compress-Archive target/release/tailscale-mcp-server.exe tailscale-mcp-server-${{ matrix.platform }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-${{ matrix.platform }}
+          path: tailscale-mcp-server-${{ matrix.platform }}.*
+          if-no-files-found: error

@@ -27,7 +27,9 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for ope
 
 ## Native Rust server
 
-Rust is the primary implementation. From the repository root, build with Rust 1.100 and Cargo. Configure credentials before starting the server. The binary runs without Node.js or Bun.
+Rust is the primary implementation. The v2 release workflow packages Linux x86-64 and macOS Apple silicon binaries as `.tar.gz` archives and Windows x86-64 as a `.zip`. When available, download the archive and `SHA256SUMS` from the [same release](https://github.com/HexSleeves/tailscale-mcp/releases), verify the checksum and extract the executable. On Windows, use `tailscale-mcp-server.exe`.
+
+To build from source, use Rust 1.100 and Cargo from the repository root. Configure credentials before starting the server. The binary runs without Node.js or Bun.
 
 ```sh
 cargo build --release --locked

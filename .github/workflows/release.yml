@@ -25,6 +25,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  native:
+    uses: ./.github/workflows/native.yml
+    with:
+      ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
   # ─── Validate, test, build ─────────────────────────────────────────────────
   validate:
     name: Validate & Build
@@ -128,21 +132,10 @@ jobs:
       - name: Verify build artifacts
         run: test -f dist/index.js
 
-      - name: Test and package the Rust server
+      - name: Check both transports on the Rust server
         run: |
-          cargo test --locked
-          cargo build --release --locked
-          MCP_TEST_BINARY=target/release/tailscale-mcp-server timeout 45 bun scripts/transport-check.ts
-          tar -C target/release -czf tailscale-mcp-server-linux-x86_64.tar.gz tailscale-mcp-server
-          sha256sum tailscale-mcp-server-linux-x86_64.tar.gz > SHA256SUMS
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rust-linux-x86_64
-          path: |
-            tailscale-mcp-server-linux-x86_64.tar.gz
-            SHA256SUMS
-          if-no-files-found: error
+          cargo build --locked
+          timeout 45 bun scripts/transport-check.ts
 
       - name: Audit dependencies
         run: bun audit --audit-level=moderate
@@ -151,7 +144,7 @@ jobs:
   npm-publish:
     name: Publish to npm
     runs-on: ubuntu-latest
-    needs: validate
+    needs: [validate, native]
     permissions:
       contents: read # Required by actions/checkout.
       id-token: write # Required by npm trusted publishing with provenance.
@@ -208,7 +201,7 @@ jobs:
   docker-publish:
     name: Publish Docker Image
     runs-on: ubuntu-latest
-    needs: validate
+    needs: [validate, native]
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -298,18 +291,21 @@ jobs:
   github-release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
-    needs: [validate, npm-publish, docker-publish]
+    needs: [validate, native, npm-publish, docker-publish]
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: rust-linux-x86_64
+          pattern: rust-*
+          merge-multiple: true
+      - run: sha256sum tailscale-mcp-server-*.tar.gz tailscale-mcp-server-*.zip > SHA256SUMS
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.validate.outputs.tag }}
           name: Release ${{ needs.validate.outputs.tag }}
           files: |
-            tailscale-mcp-server-linux-x86_64.tar.gz
+            tailscale-mcp-server-*.tar.gz
+            tailscale-mcp-server-*.zip
             SHA256SUMS
           fail_on_unmatched_files: true
           generate_release_notes: true
