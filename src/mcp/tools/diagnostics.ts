@@ -252,19 +252,30 @@ const PolicyVerdictSchema = z.object({
   valid: z.boolean().optional(),
   errors: z.array(z.unknown()).optional(),
   data: z
-    .array(z.object({ errors: z.array(z.unknown()).optional() }).loose())
+    .array(
+      z.object({
+        errors: z.array(z.unknown()).optional(),
+        warnings: z.array(z.unknown()).optional(),
+      }),
+    )
     .optional(),
 });
 
-// Tailscale reports problems with HTTP 200, a message and optional per-test
-// data. Tests with only warnings pass; a message without test data fails.
+// HTTP 200 can carry a failure message even when individual tests omit errors.
 function policyPassed(details: unknown): boolean {
   const verdict = PolicyVerdictSchema.safeParse(details);
   if (!verdict.success) return false;
   const { message, valid, errors, data } = verdict.data;
-  if (valid === false || errors?.length) return false;
-  if (data?.length) return !data.some((test) => test.errors?.length);
-  return !message;
+  if (
+    valid === false ||
+    errors?.length ||
+    data?.some((test) => test.errors?.length)
+  )
+    return false;
+  if (!message) return true;
+  return (
+    message === "warnings" && !!data?.some((test) => test.warnings?.length)
+  );
 }
 
 function firstToken(hujson: string): string | undefined {

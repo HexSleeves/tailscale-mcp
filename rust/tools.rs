@@ -17,16 +17,49 @@ fn policy_valid(details: &V) -> bool {
                 .get("errors")
                 .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
     };
-    no_errors(details)
-        && details.get("valid").is_none_or(|v| v == true)
-        && details
-            .get("message")
-            .is_none_or(|v| v.as_str() == Some(""))
-        && details.get("data").is_none_or(|data| {
-            data.as_array()
-                .is_some_and(|items| items.iter().all(no_errors))
-        })
+    if !no_errors(details) || details.get("valid").is_some_and(|v| v != true) {
+        return false;
+    }
+    let tests: &[V] = match details.get("data") {
+        None => &[],
+        Some(V::Array(items)) => items,
+        _ => return false,
+    };
+    let mut has_warnings = false;
+    for test in tests {
+        if !no_errors(test) {
+            return false;
+        }
+        if let Some(warnings) = test.get("warnings") {
+            let Some(items) = warnings.as_array() else {
+                return false;
+            };
+            has_warnings |= !items.is_empty();
+        }
+    }
+    match details.get("message") {
+        None => true,
+        Some(V::String(message)) => message.is_empty() || (message == "warnings" && has_warnings),
+        _ => false,
+    }
 }
+
+#[test]
+fn policy_messages_distinguish_warnings_from_failures() {
+    let warnings = json!([{"warnings":["unused tag"]}]);
+    assert!(policy_valid(&json!({"message":"warnings","data":warnings})));
+    for verdict in [
+        json!({"message":"warnings","data":[{}]}),
+        json!({"message":"warnings","data":[{"warnings":true}]}),
+        json!({"message":"test(s) failed","data":[{}]}),
+        json!({"message":"test(s) failed","data":warnings}),
+        json!({"valid":false,"message":"warnings","data":warnings}),
+        json!({"message":"warnings","data":[{"warnings":["unused"],"errors":["denied"]}]}),
+    ] {
+        assert!(!policy_valid(&verdict), "{verdict}");
+    }
+}
+
 fn required(name: &str, op: &str, action: &str) -> u8 {
     match (name, op) {
         ("connect_network" | "disconnect_network", _) => 2,
