@@ -8,10 +8,10 @@ export function registerPrompts(server: ServerWithTools): void {
       title: "Diagnose Tailnet Connectivity",
       description:
         "Guide a safe read-only investigation of tailnet connectivity.",
-      argsSchema: {
+      argsSchema: z.object({
         sourceDevice: z.string().optional(),
         targetDevice: z.string().optional(),
-      },
+      }),
     },
     async ({ sourceDevice, targetDevice }) => ({
       messages: [
@@ -35,10 +35,10 @@ export function registerPrompts(server: ServerWithTools): void {
       title: "Review ACL Change",
       description:
         "Review a proposed ACL or policy change for least privilege risks.",
-      argsSchema: {
+      argsSchema: z.object({
         proposedPolicy: z.string().describe("Proposed ACL or policy content."),
         goal: z.string().optional(),
-      },
+      }),
     },
     async ({ proposedPolicy, goal }) => ({
       messages: [

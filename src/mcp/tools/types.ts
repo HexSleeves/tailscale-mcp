@@ -1,4 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import type { AppConfig } from "../../config/env.js";
 import type { AppLogger } from "../../observability/logger.js";
 import type { TailscaleService } from "../../tailscale/service.js";
