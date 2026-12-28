@@ -70,7 +70,14 @@ fn normalize(v: &V, routes: bool) -> Result<V> {
     }
     Ok(d)
 }
-fn page(raw: &[V], a: &V) -> Result<V> {
+fn normalize_devices(mut rows: Vec<V>, routes: bool) -> Result<Vec<V>> {
+    for row in &mut rows {
+        *row = normalize(row, routes)?;
+    }
+    Ok(rows)
+}
+
+fn page(raw: Vec<V>, a: &V) -> Result<V> {
     let query = a["query"]
         .as_str()
         .unwrap_or_default()
@@ -118,10 +125,7 @@ fn page(raw: &[V], a: &V) -> Result<V> {
             .collect::<Result<Vec<_>>>()?;
         (raw.len(), items)
     } else {
-        let mut devices = raw
-            .iter()
-            .map(|v| normalize(v, routes))
-            .collect::<Result<Vec<_>>>()?;
+        let mut devices = normalize_devices(raw, routes)?;
         if filtered {
             devices.retain(matches);
         }
@@ -149,7 +153,7 @@ impl Backend {
     }
 
     pub async fn devices(&self, full: bool) -> Result<Vec<V>> {
-        self.raw_devices(full).await?.iter().map(device).collect()
+        normalize_devices(self.raw_devices(full).await?, true)
     }
     async fn summary(&self) -> Result<V> {
         let path = format!("{}/settings", self.tail);
@@ -197,7 +201,7 @@ impl Backend {
     }
     pub async fn inventory(&self, name: &str, a: &V) -> Result<V> {
         Ok(match name {
-            "list_devices" => page(&self.raw_devices(a["includeRoutes"] == true).await?, a)?,
+            "list_devices" => page(self.raw_devices(a["includeRoutes"] == true).await?, a)?,
             "get_tailnet_info" => json!({"tailnet":self.summary().await?}),
             "get_network_status" | "list_local_peers" => {
                 let text = self.cli(vec!["status".into(), "--json".into()]).await?;
@@ -331,17 +335,17 @@ mod tests {
             json!({"name":"a"}),
         ];
         let args = json!({"limit":1,"offset":1,"includeRoutes":true});
-        let result = page(&rows, &args).unwrap();
+        let result = page(rows.clone(), &args).unwrap();
         let selected = &result["devices"][0];
         assert_eq!(selected["id"], "z");
         assert_eq!(selected["name"], "web");
         assert_eq!(selected["enabledRoutes"], json!(["10.0.0.0/8"]));
         assert_eq!(result["total"], 2);
         assert!(result["nextOffset"].is_null());
-        let filtered = page(&rows, &json!({"query":"web","limit":1})).unwrap();
+        let filtered = page(rows.clone(), &json!({"query":"web","limit":1})).unwrap();
         assert_eq!(filtered["total"], 1);
         assert!(filtered["devices"][0].get("enabledRoutes").is_none());
         rows.push(json!({"id":null}));
-        assert!(page(&rows, &args).is_err());
+        assert!(page(rows, &args).is_err());
     }
 }
