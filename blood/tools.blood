@@ -56,7 +56,7 @@ fn target(s: str) -> str fails { Failure } {
 fn message(s: str) -> std.json.Value { obj([("message",string(s))]) }
 fn data(v: std.json.Value) -> std.json.Value { obj([("data",if v.is_null() { message("Operation completed") } else { v.clone() })]) }
 
-fn connect(a: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Process } fails { Failure } {
+fn connect(b: Backend, a: std.json.Value) -> std.json.Value needs { std.sys.Process } fails { Failure } {
     let args: Vec<str> = ["up"]
     if field(a,"acceptRoutes")==.Bool(true) { args.push("--accept-routes") }
     if field(a,"acceptDNS")==.Bool(true) { args.push("--accept-dns") }
@@ -74,7 +74,7 @@ fn connect(a: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Pro
         routes.push(route.clone())
     }
     if routes.len()>0 { args.push("--advertise-routes=${std.text.join(routes,",")}") }
-    let _ = cli(move args)?
+    let _ = cli(b,move args)?
     message("Connected")
 }
 
@@ -108,7 +108,7 @@ fn route_list(v: std.json.Value, key: str) -> Vec<std.json.Value> fails { Failur
     list
 }
 
-fn device_tool(mut b: Backend, name: str, a: std.json.Value, op: str, action: str) -> std.json.Value needs { http.Client, std.sys.Env, std.sys.Clock } fails { Failure } {
+fn device_tool(mut b: Backend, name: str, a: std.json.Value, op: str, action: str) -> std.json.Value needs { http.Client, std.sys.Clock } fails { Failure } {
     let id = text(a,"deviceId")
     let path = "device/${segment(id)?}"
     if name=="device_action" {
@@ -160,7 +160,7 @@ fn device_tool(mut b: Backend, name: str, a: std.json.Value, op: str, action: st
     data(body)
 }
 
-fn run(mut b: Backend, name: str, a: std.json.Value) -> std.json.Value needs { http.Client, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Failure } {
+fn run(mut b: Backend, name: str, a: std.json.Value) -> std.json.Value needs { http.Client, std.sys.Process, std.sys.Clock } fails { Failure } {
     let op = text(a,"operation")
     let action = text(a,"action")
     require(b.risk >= risk(name,op,action),"Tool risk level denied")?
@@ -187,18 +187,18 @@ fn run(mut b: Backend, name: str, a: std.json.Value) -> std.json.Value needs { h
             obj([("total",num(ds.len())),("online",num(online)),("offline",num(offline)),("unknown",num(ds.len()-online-offline)),("unauthorized",num(denied))])
         }
         "get_network_status" | "list_local_peers" => {
-            let status = parse(cli(["status","--json"])?)?
+            let status = parse(cli(b,["status","--json"])?)?
             if name=="get_network_status" { return obj([("status",status)]) }
             let peers = field(status,"Peer")
             let ds = Vec.new<std.json.Value>()
             for k in keys(peers) { ds.push(device(field(peers,k),true)?) }
             obj([("source",string("cli")),("complete",.Bool(false)),("devices",array(move ds))])
         }
-        "ping_peer" => message(cli(["ping","--c=${number(a,"count",4)}","--timeout=1s",target(text(a,"target"))?])?),
-        "connect_network" => connect(a)?,
-        "disconnect_network" => message(cli(["down"])?),
+        "ping_peer" => message(cli(b,["ping","--c=${number(a,"count",4)}","--timeout=1s",target(text(a,"target"))?])?),
+        "connect_network" => connect(b,a)?,
+        "disconnect_network" => message(cli(b,["down"])?),
         "get_version" => {
-            match try cli(["version"]) {
+            match try cli(b,["version"]) {
                 .Ok(s) => message(s),
                 .Err(e) => {
                     if e.message=="CLI unavailable" { return message(r#"{"version":"Tailscale API v2","cliAvailable":false}"#) }
@@ -256,7 +256,7 @@ fn run(mut b: Backend, name: str, a: std.json.Value) -> std.json.Value needs { h
             }
             if op=="set" || op=="clear" {
                 let node = if op=="clear" { "" } else { target(text(a,"deviceId"))? }
-                return data(message(cli(["set","--exit-node=$node"])?))
+                return data(message(cli(b,["set","--exit-node=$node"])?))
             }
             device_tool(mut b,name,a,op,action)?
         }
@@ -264,13 +264,13 @@ fn run(mut b: Backend, name: str, a: std.json.Value) -> std.json.Value needs { h
     }
 }
 
-fn tool(mut b: Backend, name: str, raw: str) -> str needs { http.Client, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Failure } {
+fn tool(mut b: Backend, name: str, raw: str) -> std.json.Value needs { http.Client, std.sys.Process, std.sys.Clock } fails { Failure } {
     for i in 0..b.specs.len() {
         if b.specs[i].name == name {
             let args = normalize(b.specs[i].input_schema,parse(raw)?)?
             let result = run(mut b,name,args)?
             require(valid(b.specs[i].output_schema,result),"Unexpected upstream result")?
-            return result.encode()
+            return result
         }
     }
     fail Failure { message:"Unknown tool" }

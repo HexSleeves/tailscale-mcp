@@ -86,12 +86,13 @@ fn method_name(body: str) -> str fails { std.json.Bad } {
     std.json.Cursor.new(body).field("method")?.as_str()?
 }
 
-fn dispatch(mut b: Backend, mut s: mcp.Session, move event: mcp.Event) needs { http.Client, std.sys.Env, std.sys.Process, std.sys.Clock } fails { mcp.Error } {
+fn dispatch(mut b: Backend, mut s: mcp.Session, move event: mcp.Event) needs { http.Client, std.sys.Process, std.sys.Clock } fails { mcp.Error } {
     match move event {
         .CallTool(call) => {
             let result = match try tool(mut b, call.name, call.arguments_raw) {
-                .Ok(raw) => {
-                    let obj = mcp.JsonObject.parse(raw)?
+                .Ok(value) => {
+                    let obj = mcp.JsonObject.from_value(value)?
+                    let raw = obj.as_str().to_owned()
                     mcp.Tool.Result { content: [.Text(raw)], structured: .Some(obj) }
                 }
                 .Err(err) => mcp.Tool.Result.error(err.message)
@@ -121,7 +122,18 @@ fn dispatch(mut b: Backend, mut s: mcp.Session, move event: mcp.Event) needs { h
     }
 }
 
-fn serve() needs { http.Client, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll } fails { Failure, mcp.Error, mcp.stdio.Error, std.json.Bad, std.sys.IoError, http.RouteConflict } {
+fn worker(listener: std.os.Fd, b: Backend, s: mcp.Session, limit: std.sync.Shared<std.sync.Mutex<RateLimit>>) -> std.Result<(),Failure> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Client, std.sys.Process } {
+    let state = std.sync.Shared.new_mutex<State>(State { backend:b.clone(), base:s.clone() })
+    defer std.sync.Shared.release_mutex(move state)
+    provide { Server(state,limit) } {
+        http.serve_on(listener,http.ServeOptions {},{ _ => .Continue }) catch {
+            _ => return .Err(Failure { message:"HTTP worker failed" })
+        }
+        .Ok(())
+    }
+}
+
+fn serve() needs { std.tasks.Tasks, http.Client, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll } fails { Failure, mcp.Error, mcp.stdio.Error, std.json.Bad, std.sys.IoError } {
     let mode = env("MCP_TRANSPORT","stdio")
     let host = env("MCP_HTTP_BIND_HOST","127.0.0.1")
     let port = env("MCP_HTTP_PORT","3000")
@@ -157,19 +169,21 @@ fn serve() needs { http.Client, std.sys.Env, std.sys.Process, std.sys.Clock, std
         return
     }
     require(mode=="http","Invalid transport")?
-    require(env("MCP_HTTP_BEARER_TOKEN","").len()>=32,"HTTP bearer requires 32 characters")?
+    require(b.bearer.len()>=32,"HTTP bearer requires 32 characters")?
     let n = std.num.parse_u64(port) ?? 0
     require(n>0 && n<=65535,"Invalid port")?
     let addr = std.sys.Ipv4Addr.parse(host) ?? fail Failure { message:"Expected IPv4 bind address" }
-    let shared = std.sync.Shared.new_mutex<State>(State { backend:b, base:s })
-    defer std.sync.Shared.release_mutex(move shared)
-    provide { Server(shared) } {
-        http.serve_with(n.to_u16(),http.ServeOptions { addr:addr.bits() },{ _ => .Continue })?
-    }
+    let workers: u64 = if b.risk==0 { 8 } else { 1 }
+    let listener = http.listen_on(addr.bits(),n.to_u16())?
+    defer { let _ = try std.sys.Net.close(move listener) }
+    let limit = std.sync.Shared.new_mutex<RateLimit>(RateLimit {})
+    defer std.sync.Shared.release_mutex(move limit)
+    let result = std.tasks.all_n<(),Failure>(workers,8,{ _ => worker(listener,b,s,limit) })
+    if move result is .Err(err) { fail err }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http:true, allow_private_ips:true }) } {
+    provide { std.tasks.PoolTasks, std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http:true, allow_private_ips:true }) } {
         try {
             serve()?
             0

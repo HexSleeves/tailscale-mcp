@@ -34,7 +34,7 @@ fn device(v: std.json.Value, routes: bool) -> std.json.Value fails { Failure } {
     d.finish()
 }
 
-priv fn devices(mut b: Backend, full: bool, routes: bool) -> Vec<std.json.Value> needs { http.Client, std.sys.Env, std.sys.Clock } fails { Failure } {
+priv fn devices(mut b: Backend, full: bool, routes: bool) -> Vec<std.json.Value> needs { http.Client, std.sys.Clock } fails { Failure } {
     let path = if full { "${b.tail}/devices?fields=all" } else { "${b.tail}/devices" }
     let list = field(get(mut b,path)?,"devices")
     require(list.is_array(),"Invalid inventory")?
@@ -58,19 +58,22 @@ fn matches(d: std.json.Value, a: std.json.Value) -> bool {
     false
 }
 
-fn page(ds: Vec<std.json.Value>, a: std.json.Value) -> std.json.Value {
+fn page(move ds: Vec<std.json.Value>, a: std.json.Value) -> std.json.Value {
     let filtered = Vec.new<std.json.Value>()
-    for d in ds { if matches(d,a) { filtered.push(d.clone()) } }
+    for d in move ds { if matches(d,a) { filtered.push(move d) } }
     let total = filtered.len()
     let start = std.num.min<u64>(total,number(a,"offset",0))
     let end = std.num.min<u64>(total,start+number(a,"limit",total))
     if start != 0 || field(a,"limit").is_number() { filtered.sort_by_key({ d => text(d,"id") }) }
-    let items = Vec.new<std.json.Value>()
-    for i in start..end { items.push(filtered[i].clone()) }
+    let items = if start==0 && end==total { move filtered } else {
+        let slice = Vec.new<std.json.Value>()
+        for i in start..end { slice.push(filtered[i].clone()) }
+        slice
+    }
     obj([("source",string("rest")),("complete",.Bool(items.len()==total)),("total",num(total)),("nextOffset",if end<total { num(end) } else { .Null }),("devices",array(move items))])
 }
 
-fn summary(mut b: Backend) -> std.json.Value needs { http.Client, std.sys.Env, std.sys.Clock } fails { Failure } {
+fn summary(mut b: Backend) -> std.json.Value needs { http.Client, std.sys.Clock } fails { Failure } {
     let path = "${b.tail}/settings"
     let settings = get(mut b,path) ?? std.json.Value.Null
     let complete = settings.is_object()
@@ -87,7 +90,7 @@ fn summary(mut b: Backend) -> std.json.Value needs { http.Client, std.sys.Env, s
     out.finish()
 }
 
-fn resource(mut b: Backend, uri: str) -> str needs { http.Client, std.sys.Env, std.sys.Clock } fails { Failure } {
+fn resource(mut b: Backend, uri: str) -> str needs { http.Client, std.sys.Clock } fails { Failure } {
     let path = "${b.tail}/acl"
     match uri {
         "tailscale://tailnet/summary" => summary(mut b)?.encode(),
@@ -106,7 +109,7 @@ fn retain(v: std.json.Value, names: Vec<str>) -> std.json.Value {
     out.finish()
 }
 
-fn history(mut b: Backend, a: std.json.Value) -> std.json.Value needs { http.Client, std.sys.Env, std.sys.Clock } fails { Failure } {
+fn history(mut b: Backend, a: std.json.Value) -> std.json.Value needs { http.Client, std.sys.Clock } fails { Failure } {
     let start = text(a,"start")
     let end = text(a,"end")
     let from = std.time.parse_rfc3339(start) ?? fail Failure { message:"Invalid start" }

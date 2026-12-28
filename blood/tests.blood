@@ -55,3 +55,18 @@ test "diagnostics keep credentials and command arguments private" {
     assert diagnostic("invalid token: sample",[])=="invalid"
     assert !diagnostic("denied sample",["sample"]).contains("sample")
 }
+
+test "the HTTP budget resets at the minute boundary" {
+    let limit = RateLimit {}
+    for _ in 0..120 { assert admit(mut limit,0) }
+    assert !admit(mut limit,59999999999)
+    assert admit(mut limit,60000000000)
+}
+
+test "a full page preserves inventory order unless paging is requested" {
+    let ds: Vec<std.json.Value> = [parse(r#"{"id":"z"}"#)?,parse(r#"{"id":"a"}"#)?]
+    let all = page(ds.clone(),parse("{}")?)
+    assert field(all,"devices")==array(ds.clone())
+    let sorted = page(move ds,parse(r#"{"limit":2}"#)?)
+    assert field(sorted,"devices")==parse(r#"[{"id":"a"},{"id":"z"}]"#)?
+}

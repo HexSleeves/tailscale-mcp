@@ -1,6 +1,12 @@
 namespace tailnet
 
 struct Backend {
+    oauth_id: str
+    oauth_secret: str
+    command: std.sys.Command
+    hosts: str
+    origins: str
+    bearer: str
     base: str
     tail: str
     risk: u64
@@ -47,6 +53,8 @@ fn backend() -> Backend needs { std.sys.Env } fails { Failure } {
     require(id != "" || key != "","Set TAILSCALE_API_KEY or OAuth credentials")?
     let registry = std.json.decode<Registry>(catalog()) ?? fail Failure { message:"Invalid catalog" }
     Backend {
+        oauth_id: id, oauth_secret: secret, command: cli_command()?
+        hosts: env("MCP_ALLOWED_HOSTS",""), origins: env("MCP_ALLOWED_ORIGINS",""), bearer: env("MCP_HTTP_BEARER_TOKEN","")
         base: "${root}api/v2/"
         tail: "tailnet/${segment(env("TAILSCALE_TAILNET","-"))?}"
         risk, token:key, expires:std.u64.MAX
@@ -67,10 +75,10 @@ fn send(move req: http.ClientRequest, ms: u64, token: str) -> str needs { http.C
     body
 }
 
-fn api(mut b: Backend, method: http.Method, path: str, payload: std.json.Value) -> std.json.Value needs { http.Client, std.sys.Env, std.sys.Clock } fails { Failure } {
+fn api(mut b: Backend, method: http.Method, path: str, payload: std.json.Value) -> std.json.Value needs { http.Client, std.sys.Clock } fails { Failure } {
     if b.token == "" || b.expires <= std.sys.Clock.now() {
-        let id = encode(env("TAILSCALE_OAUTH_CLIENT_ID",""))
-        let secret = encode(env("TAILSCALE_OAUTH_CLIENT_SECRET",""))
+        let id = encode(b.oauth_id)
+        let secret = encode(b.oauth_secret)
         let form = "client_id=$id&client_secret=$secret"
         let req = http.ClientRequest.post("${b.base}oauth/token").with_bytes_body(std.bytes.of_str(form))
             .with_header("Content-Type","application/x-www-form-urlencoded") ?? fail Failure { message:"Invalid OAuth headers" }
@@ -92,15 +100,14 @@ fn api(mut b: Backend, method: http.Method, path: str, payload: std.json.Value) 
     parse(body)?
 }
 
-fn get(mut b: Backend, path: str) -> std.json.Value needs { http.Client, std.sys.Env, std.sys.Clock } fails { Failure } {
+fn get(mut b: Backend, path: str) -> std.json.Value needs { http.Client, std.sys.Clock } fails { Failure } {
     let data = api(mut b,.Get,path,.Null)?
     require(!data.is_null(),"Empty API response")?
     data
 }
 
-fn cli(move args: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { Failure } {
+fn cli_command() -> std.sys.Command needs { std.sys.Env } fails { Failure } {
     let cmd = std.sys.command(env("TAILSCALE_CLI_PATH","tailscale"))
-    cmd.args = move args
     cmd.timeout_ns = duration("TAILSCALE_CLI_TIMEOUT_MS")? * 1000000
     let entries = Vec.new<str>()
     for entry in std.sys.Env.vars_bytes() {
@@ -110,6 +117,12 @@ fn cli(move args: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails 
         }
     }
     cmd.env = .Some(entries)
+    cmd
+}
+
+fn cli(b: Backend, move args: Vec<str>) -> str needs { std.sys.Process } fails { Failure } {
+    let cmd = b.command.clone()
+    cmd.args = move args
     let output = std.sys.run_bytes(cmd,16777216) catch {
         std.sys.IoError { kind: .TimedOut, .. } => fail Failure { message:"CLI timeout" }
         std.sys.IoError { kind: .NotFound, .. } => fail Failure { message:"CLI unavailable" }
