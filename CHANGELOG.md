@@ -4,6 +4,23 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-28
+
+### Added
+
+- `TAILSCALE_CLI_TIMEOUT_MS` and `TAILSCALE_HTTP_TIMEOUT_MS` (default 30000) bound
+  every `tailscale` subprocess and every Tailscale API and OAuth request. A CLI
+  process is also killed once its combined output passes 16 MiB. (#189)
+
+### Changed
+
+- `list_devices`, `manage_exit_nodes` `list`, `get_tailnet_info` and the
+  `tailscale://devices` and `tailscale://tailnet/summary` resources now return the
+  API's error instead of silently answering from `tailscale status --json`. The
+  fallback hid revoked keys and returned partial, differently shaped data. (#188)
+- Updated every dependency, override and Bun (1.5.0) to its latest release,
+  including `axios` 1.23.0 (clears GHSA-6746-99mh-37fc and GHSA-26pv-57r2-4g6r).
+
 ### Security
 
 - Updated `@modelcontextprotocol/sdk` to 1.32.2 and `zod` to 4.6.7, pinned
@@ -13,6 +30,16 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Write operations missing their operation-specific field now fail instead of
+  applying a default. Previously `manage_acl` `update` posted `{}` as the whole ACL
+  policy, `manage_dns` turned MagicDNS on or cleared nameservers and search paths,
+  `manage_device_tags` `set_tags` removed every tag, `manage_exit_nodes` `set`
+  cleared the exit node, and route operations hit `/device//routes`. An explicit
+  `false` or `[]` still works. (#191)
+- `manage_webhooks` `delete` and `test` now call `/webhooks/{endpointId}`; they
+  used a tailnet-scoped path the API does not serve. (#190)
+- The MCP handshake, `get_version_info` and `server.json` report the package
+  version instead of `1.0.0` and `1.3.0`. (#192)
 - Advertised tool schemas now declare JSON Schema 2020-12 instead of draft-07. The
   MCP SDK hard-codes a `draft-7` conversion target for registered Zod schemas, and
   clients that compile `outputSchema` with a 2020-12-only Ajv instance rejected every
