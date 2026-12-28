@@ -123,10 +123,8 @@ impl Backend {
             }
             "manage_routes" | "manage_exit_nodes" => {
                 let path = format!("{}/routes", dev()?);
-                let mut routes = self.get(&path).await?["enabledRoutes"]
-                    .as_array()
-                    .context("Missing enabled routes")?
-                    .clone();
+                let current = self.get(&path).await?;
+                let mut routes = inventory::routes(&current, "enabledRoutes")?.to_vec();
                 let enable = action == "enable" || op == "advertise";
                 for r in a["routes"].as_array().context("Missing routes")? {
                     ensure!(
@@ -273,11 +271,14 @@ impl Backend {
                 }
             }
             "get_version" => {
-                return Ok(message(
-                    self.cli(vec!["version".into()]).await.unwrap_or_else(|_| {
+                let version = match self.cli(vec!["version".into()]).await {
+                    Ok(version) => version,
+                    Err(err) if err.is::<cli::Unavailable>() => {
                         json!({"version":"Tailscale API v2","cliAvailable":false}).to_string()
-                    }),
-                ));
+                    }
+                    Err(err) => return Err(err),
+                };
+                return Ok(message(version));
             }
             "disconnect_network" => return Ok(message(self.cli(vec!["down".into()]).await?)),
             "ping_peer" => {
@@ -306,7 +307,7 @@ impl Backend {
                     ("hostname", "hostname"),
                     ("authKey", "authkey"),
                 ] {
-                    if let Some(v) = a[key].as_str() {
+                    if let Some(v) = a[key].as_str().filter(|v| !v.is_empty()) {
                         ensure!(!v.trim().is_empty(), "Empty CLI option");
                         args.push(format!("--{flag}={v}"))
                     }

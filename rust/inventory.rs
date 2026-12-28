@@ -1,25 +1,41 @@
 use super::*;
 use chrono::{DateTime, Duration, Utc};
 
-fn device(v: &V) -> Result<V> {
-    let get = |keys: &[&str]| keys.iter().find_map(|k| v.get(*k)).cloned();
-    let id = get(&["id", "ID", "name", "HostName"])
-        .filter(V::is_string)
-        .context("Device missing identifier")?;
-    let mut d = json!({"id":id,"name":get(&["name","HostName","hostname"]).unwrap_or(json!(""))});
-    if let Some(online) = get(&["connectedToControl", "online", "Online"]).filter(V::is_boolean) {
-        d["online"] = online;
+pub fn routes<'a>(v: &'a V, key: &str) -> Result<&'a [V]> {
+    ensure!(v.is_object(), "Invalid device routes response");
+    match &v[key] {
+        V::Null => Ok(&[]),
+        V::Array(items) if items.iter().all(V::is_string) => Ok(items),
+        _ => bail!("Invalid {key}"),
     }
+}
+fn device(v: &V) -> Result<V> {
+    let first = |keys: &[&str], check: fn(&V) -> bool| {
+        keys.iter().filter_map(|k| v.get(*k)).find(|x| check(x))
+    };
+    let id = first(&["id", "ID", "name", "HostName"], V::is_string)
+        .context("Device missing identifier")?;
+    let name = first(&["name", "HostName", "hostname"], V::is_string)
+        .and_then(V::as_str)
+        .unwrap_or_default();
+    let mut d = json!({"id":id,"name":name});
     for (key, alias) in [
         ("hostname", "HostName"),
         ("os", "OS"),
         ("lastSeen", "LastSeen"),
-        ("authorized", "authorized"),
         ("expires", "expires"),
-        ("keyExpiryDisabled", "keyExpiryDisabled"),
     ] {
-        if let Some(x) = get(&[key, alias]).filter(|x| !x.is_null()) {
-            d[key] = x
+        if let Some(x) = first(&[key, alias], V::is_string) {
+            d[key] = x.clone();
+        }
+    }
+    for (key, aliases) in [
+        ("online", &["connectedToControl", "online", "Online"][..]),
+        ("authorized", &["authorized"]),
+        ("keyExpiryDisabled", &["keyExpiryDisabled"]),
+    ] {
+        if let Some(x) = first(aliases, V::is_boolean) {
+            d[key] = x.clone();
         }
     }
     for (key, alias) in [
@@ -28,7 +44,15 @@ fn device(v: &V) -> Result<V> {
         ("enabledRoutes", "enabledRoutes"),
         ("advertisedRoutes", "advertisedRoutes"),
     ] {
-        d[key] = get(&[key, alias]).filter(V::is_array).unwrap_or(json!([]));
+        d[key] = V::Array(
+            first(&[key, alias], V::is_array)
+                .and_then(V::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|item| item.is_string())
+                .cloned()
+                .collect(),
+        );
     }
     Ok(d)
 }
@@ -102,7 +126,11 @@ impl Backend {
             "networkLockEnabled",
             "magicDNSEnabled",
         ] {
-            if let Some(v) = settings.get(k) {
+            if let Some(v) = settings.get(k).filter(|x| match k {
+                "name" | "organization" => x.is_string(),
+                "dns" => !x.is_null(),
+                _ => x.is_boolean(),
+            }) {
                 out[if k == "magicDNSEnabled" {
                     "magicDNS"
                 } else {
@@ -158,12 +186,8 @@ impl Backend {
                 let id = api::segment(a["deviceId"].as_str().context("Missing device")?)?;
                 let mut d = device(&self.get(&format!("device/{id}")).await?)?;
                 let routes = self.get(&format!("device/{id}/routes")).await?;
-                let advertised = routes["advertisedRoutes"]
-                    .as_array()
-                    .context("Missing advertised routes")?;
-                let enabled = routes["enabledRoutes"]
-                    .as_array()
-                    .context("Missing enabled routes")?;
+                let advertised = self::routes(&routes, "advertisedRoutes")?;
+                let enabled = self::routes(&routes, "enabledRoutes")?;
                 let pending = advertised
                     .iter()
                     .filter(|r| !enabled.contains(r))

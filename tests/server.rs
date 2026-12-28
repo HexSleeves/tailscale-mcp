@@ -10,8 +10,11 @@ use tokio::{
     process::{Child, ChildStdout, Command},
 };
 
-async fn fixture(req: Request, observed: Arc<Mutex<Vec<String>>>) -> Json<V> {
-    let path = req.uri().path().to_owned();
+async fn fixture(
+    req: Request,
+    observed: Arc<Mutex<Vec<String>>>,
+) -> (axum::http::StatusCode, Json<V>) {
+    let path = req.uri().path().strip_prefix("/proxy").unwrap().to_owned();
     let method = req.method().clone();
     if path != "/api/v2/oauth/token" {
         assert_eq!(req.headers()["authorization"], "Bearer fixture-token")
@@ -22,23 +25,37 @@ async fn fixture(req: Request, observed: Arc<Mutex<Vec<String>>>) -> Json<V> {
         String::from_utf8_lossy(&body)
     ));
     let device = json!({"id":"a","name":"web","tags":["tag:web"],"connectedToControl":false,"expires":"2000-01-01T00:00:00Z"});
-    Json(match path.as_str() {
-        "/api/v2/oauth/token" => json!({"access_token":"fixture-token","expires_in":3600}),
-        "/api/v2/tailnet/-/devices" => {
-            json!({"devices":[device,{"id":"b","name":"db","online":true}]})
-        }
-        "/api/v2/tailnet/-/acl/validate" if body.as_ref() == b"failed" => {
-            json!({"message":"test(s) failed","data":[{"errors":["expected deny"]}]})
-        }
-        "/api/v2/device/a" => device,
-        "/api/v2/device/a/routes" => {
-            json!({"enabledRoutes":["10.0.0.0/8"],"advertisedRoutes":["10.1.0.0/16"]})
-        }
-        "/api/v2/tailnet/-/logging/configuration" => {
-            json!({"logs":[{"action":"UPDATE","eventTime":"2025-01-01T00:00:00Z","private":"omit"}]})
-        }
-        _ => json!({}),
-    })
+    if path.ends_with("/acl/validate") && body.as_ref() == b"invalid" {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(json!({"message":"line 3: undefined tag. Bearer fixture-token"})),
+        );
+    }
+    (
+        axum::http::StatusCode::OK,
+        Json(match path.as_str() {
+            "/api/v2/tailnet/-/dns/nameservers" => V::Null,
+            "/api/v2/tailnet/-/settings" => {
+                json!({"name":null,"organization":3,"fileSharing":null})
+            }
+            "/api/v2/device/b/routes" => json!({"enabledRoutes":null}),
+            "/api/v2/oauth/token" => json!({"access_token":"fixture-token","expires_in":3600}),
+            "/api/v2/tailnet/-/devices" => {
+                json!({"devices":[device,{"id":null,"ID":"b","name":null,"HostName":"db","connectedToControl":null,"online":true,"tags":[null,"tag:db"],"expires":123}]})
+            }
+            "/api/v2/tailnet/-/acl/validate" if body.as_ref() == b"failed" => {
+                json!({"message":"test(s) failed","data":[{"errors":["expected deny"]}]})
+            }
+            "/api/v2/device/a" => device,
+            "/api/v2/device/a/routes" => {
+                json!({"enabledRoutes":["10.0.0.0/8"],"advertisedRoutes":["10.1.0.0/16"]})
+            }
+            "/api/v2/tailnet/-/logging/configuration" => {
+                json!({"logs":[{"action":"UPDATE","eventTime":"2025-01-01T00:00:00Z","private":"omit"}]})
+            }
+            _ => json!({}),
+        }),
+    )
 }
 
 struct Client {
@@ -48,8 +65,11 @@ struct Client {
 }
 impl Client {
     async fn start(risk: &str) -> Self {
+        Self::with_env(risk, &[]).await
+    }
+    async fn with_env(risk: &str, vars: &[(&str, &str)]) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
+        let url = format!("http://{}/proxy", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let observed = requests.clone();
         let app = Router::new().fallback(move |req: Request| fixture(req, observed.clone()));
@@ -65,6 +85,8 @@ impl Client {
                 "TAILSCALE_CLI_PATH",
                 concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture-cli.sh"),
             )
+            .env("MCP_SERVER_LOG_FILE", "")
+            .envs(vars.iter().copied())
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -127,6 +149,9 @@ async fn inventory_diagnostics_and_resources() {
         c.tool("get_version_info", json!({})).await["version"],
         env!("CARGO_PKG_VERSION")
     );
+    let db = c.tool("list_devices", json!({"online":true})).await;
+    assert_eq!(db["devices"][0]["name"], "db");
+    assert_eq!(db["devices"][0]["tags"], json!(["tag:db"]));
     let first = c.tool("list_devices", json!({"limit":1})).await;
     assert_eq!(first["nextOffset"], 1);
     assert_eq!(first["total"], 2);
@@ -192,14 +217,25 @@ async fn inventory_diagnostics_and_resources() {
             .len(),
         2
     );
-    for name in ["diagnose_tailnet_connectivity", "review_acl_change"] {
-        assert_eq!(
-            c.rpc(
+    for (name, field, value) in [
+        (
+            "diagnose_tailnet_connectivity",
+            "sourceDevice",
+            "edge-router",
+        ),
+        ("review_acl_change", "proposedPolicy", "example-policy"),
+    ] {
+        let prompt = c
+            .rpc(
                 "prompts/get",
-                json!({"name":name,"arguments":{"proposedPolicy":"{}"}})
+                json!({"name":name,"arguments":{(field):value}}),
             )
-            .await["messages"][0]["role"],
-            "user"
+            .await;
+        assert!(
+            prompt["messages"][0]["content"]["text"]
+                .as_str()
+                .unwrap()
+                .contains(value)
         );
     }
     let log = c.requests.lock().unwrap();
@@ -234,6 +270,16 @@ async fn rejected_writes_never_reach_tailscale() {
         c.tool("validate_policy", json!({"policy":"failed"})).await["valid"],
         false
     );
+    c.denied("manage_dns", json!({"operation":"get_nameservers"}))
+        .await;
+    let error = c
+        .rpc(
+            "tools/call",
+            json!({"name":"validate_policy","arguments":{"policy":"invalid"}}),
+        )
+        .await;
+    let text = error["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("undefined tag") && !text.contains("fixture-token"));
     let mut admin = Client::start("admin").await;
     for (name, op) in [
         ("manage_dns", "set_nameservers"),
@@ -251,6 +297,15 @@ async fn rejected_writes_never_reach_tailscale() {
 #[tokio::test]
 async fn admin_dispatch_and_explicit_values() {
     let mut c = Client::start("admin").await;
+    c.tool(
+        "manage_routes",
+        json!({"action":"enable","deviceId":"b","routes":["10.0.0.0/8"]}),
+    )
+    .await;
+    assert_eq!(
+        c.requests.lock().unwrap().last().unwrap(),
+        r#"POST /api/v2/device/b/routes {"routes":["10.0.0.0/8"]}"#
+    );
     for (name, args, path) in [
         (
             "manage_dns",
@@ -332,4 +387,28 @@ async fn cli_dispatch() {
         c.tool("disconnect_network", json!({})).await["message"],
         "down"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cli_failures_preserve_limits_and_redact_arguments() {
+    for (mode, deadline, expected) in [("slow", "100", "timeout"), ("large", "3000", "16 MiB")] {
+        let mut c = Client::with_env(
+            "read",
+            &[
+                ("FIXTURE_MODE", mode),
+                ("TAILSCALE_CLI_TIMEOUT_MS", deadline),
+            ],
+        )
+        .await;
+        let r = c
+            .rpc("tools/call", json!({"name":"get_version","arguments":{}}))
+            .await;
+        assert_eq!(r["isError"], true);
+        assert!(r["content"][0]["text"].as_str().unwrap().contains(expected));
+    }
+    let mut c = Client::with_env("admin", &[("FIXTURE_MODE", "fail")]).await;
+    let r=c.rpc("tools/call",json!({"name":"connect_network","arguments":{"authKey":"sensitive-example","hostname":""}})).await;
+    let text = r["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("invalid hostname") && !text.contains("sensitive-example"));
 }

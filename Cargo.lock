@@ -1730,6 +1730,7 @@ dependencies = [
  "dotenvy",
  "ipnet",
  "jsonschema",
+ "regex",
  "reqwest",
  "rmcp",
  "serde_json",

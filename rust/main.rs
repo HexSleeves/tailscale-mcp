@@ -1,4 +1,5 @@
 mod api;
+mod cli;
 mod http;
 mod inventory;
 mod log;
@@ -201,9 +202,10 @@ fn setting(key: &str, default: &str) -> String {
 #[tokio::main]
 async fn main() -> Result<()> {
     if let Some(path) = env::var_os("DOTENV_CONFIG_PATH") {
-        dotenvy::from_path(path).context("Cannot load specified environment file")?;
+        dotenvy::from_path(path)
+            .map_err(|_| anyhow::anyhow!("Cannot load specified environment file"))?;
     } else if std::path::Path::new(".env").is_file() {
-        dotenvy::from_path(".env").context("Cannot load .env")?;
+        let _ = dotenvy::from_path(".env");
     }
     let mut mode = setting("MCP_TRANSPORT", "stdio");
     let mut host = setting("MCP_HTTP_BIND_HOST", "127.0.0.1");
@@ -225,11 +227,14 @@ async fn main() -> Result<()> {
     let server = Server::new()?;
     match mode.as_str() {
         "stdio" => {
-            server
-                .serve(rmcp::transport::stdio())
-                .await?
-                .waiting()
-                .await?;
+            match server.serve(rmcp::transport::stdio()).await {
+                Ok(running) => {
+                    running.waiting().await?;
+                }
+                // Discovery probes can close stdin without starting a session.
+                Err(rmcp::service::ServerInitializeError::ConnectionClosed(_)) => {}
+                Err(error) => return Err(error.into()),
+            }
         }
         "http" => http::serve(server, host, port.parse()?).await?,
         _ => bail!("Invalid MCP_TRANSPORT"),

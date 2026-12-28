@@ -1,7 +1,7 @@
 use super::*;
 use reqwest::{Client, Method, Url};
 use std::time::{Duration, Instant};
-use tokio::{process::Command, sync::Mutex, time::timeout};
+use tokio::sync::Mutex;
 
 pub struct Backend {
     base: Url,
@@ -9,8 +9,8 @@ pub struct Backend {
     credentials: Credentials,
     pub tail: String,
     pub risk: u8,
-    cli: String,
-    deadline: Duration,
+    pub(crate) cli: String,
+    pub(crate) deadline: Duration,
 }
 enum Credentials {
     Key(String),
@@ -36,7 +36,7 @@ fn duration(key: &str) -> Result<Duration> {
 }
 impl Backend {
     pub fn new() -> Result<Self> {
-        let base = Url::parse(&setting(
+        let mut base = Url::parse(&setting(
             "TAILSCALE_API_BASE_URL",
             "https://api.tailscale.com",
         ))?;
@@ -46,6 +46,17 @@ impl Backend {
                     && matches!(base.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
             "Require HTTPS or loopback"
         );
+        ensure!(
+            base.query().is_none()
+                && base.fragment().is_none()
+                && base.username().is_empty()
+                && base.password().is_none(),
+            "Invalid API base URL"
+        );
+        base.path_segments_mut()
+            .unwrap()
+            .pop_if_empty()
+            .extend(["api", "v2", ""]);
         let id = setting("TAILSCALE_OAUTH_CLIENT_ID", "");
         let secret = setting("TAILSCALE_OAUTH_CLIENT_SECRET", "");
         let credentials = match (id.is_empty(), secret.is_empty()) {
@@ -94,7 +105,7 @@ impl Backend {
                 }
                 let data: V = self
                     .client
-                    .post(self.base.join("/api/v2/oauth/token")?)
+                    .post(self.base.join("oauth/token")?)
                     .form(&[("client_id", id), ("client_secret", secret)])
                     .send()
                     .await
@@ -116,7 +127,12 @@ impl Backend {
         }
     }
     pub async fn get(&self, path: &str) -> Result<V> {
-        self.request(Method::GET, path, V::Null).await
+        let result = self.request(Method::GET, path, V::Null).await?;
+        ensure!(
+            !result.is_null(),
+            "Tailscale returned an empty read response"
+        );
+        Ok(result)
     }
     pub async fn post(&self, path: &str, value: V) -> Result<V> {
         self.request(Method::POST, path, value).await
@@ -125,10 +141,11 @@ impl Backend {
         self.request(Method::DELETE, path, V::Null).await
     }
     async fn request(&self, method: Method, path: &str, value: V) -> Result<V> {
+        let token = self.token().await?;
         let mut request = self
             .client
-            .request(method, self.base.join(&format!("/api/v2/{path}"))?)
-            .bearer_auth(self.token().await?);
+            .request(method, self.base.join(path)?)
+            .bearer_auth(&token);
         if path.ends_with("/acl") {
             request = request.header("Accept", "application/hujson")
         }
@@ -138,11 +155,22 @@ impl Backend {
             v => request.json(&v),
         };
         let response = request.send().await.context("Tailscale request failed")?;
-        ensure!(
-            response.status().is_success(),
-            "Tailscale returned {}",
-            response.status()
-        );
+        let status = response.status();
+        if !status.is_success() {
+            let detail = response
+                .json::<V>()
+                .await
+                .ok()
+                .and_then(|v| {
+                    v["message"]
+                        .as_str()
+                        .or_else(|| v["error"].as_str())
+                        .map(|s| log::redact(s, Some(&token)))
+                })
+                .unwrap_or_default();
+            ensure!(!detail.is_empty(), "Tailscale returned {status}");
+            bail!("Tailscale returned {status}: {detail}");
+        }
         let text = response.text().await.context("Tailscale response failed")?;
         if text.is_empty() {
             return Ok(V::Null);
@@ -151,24 +179,5 @@ impl Backend {
             return Ok(V::String(text));
         }
         serde_json::from_str(&text).context("Invalid Tailscale response")
-    }
-    pub async fn cli(&self, args: Vec<String>) -> Result<String> {
-        let mut command = Command::new(&self.cli);
-        for (key, _) in env::vars_os() {
-            if key.to_string_lossy().starts_with("TAILSCALE_")
-                || key.to_string_lossy().starts_with("MCP_")
-            {
-                command.env_remove(key);
-            }
-        }
-        let out = timeout(
-            self.deadline,
-            command.args(args).kill_on_drop(true).output(),
-        )
-        .await
-        .context("CLI timeout")?
-        .context("CLI unavailable")?;
-        ensure!(out.status.success(), "Tailscale CLI failed");
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
     }
 }

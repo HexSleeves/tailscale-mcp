@@ -1,6 +1,11 @@
 #!/bin/sh
 set -eu
 test -z "${TAILSCALE_OAUTH_CLIENT_SECRET:-}" || exit 1
+case "${FIXTURE_MODE:-}" in
+  slow) exec sleep 3 ;;
+  large) head -c 9000000 /dev/zero; head -c 9000000 /dev/zero >&2 ;;
+  fail) echo "invalid hostname $*" >&2; exit 1 ;;
+esac
 if [ "$1" = status ]; then
   echo '{"Peer":{"a":{"ID":"a","HostName":"peer"}}}'
 else

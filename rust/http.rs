@@ -16,11 +16,51 @@ use std::{
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
+fn hostname(value: &str) -> Option<String> {
+    let authority = value.parse::<axum::http::uri::Authority>().ok()?;
+    let host = authority.host();
+    let suffix = value.strip_prefix(host)?;
+    if !suffix.is_empty() {
+        let port = suffix.strip_prefix(':')?;
+        if !port.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        port.parse::<u16>().ok()?;
+    }
+    if let Some(ip) = host.strip_prefix('[') {
+        return Some(
+            ip.strip_suffix(']')?
+                .parse::<std::net::Ipv6Addr>()
+                .ok()?
+                .to_string(),
+        );
+    }
+    if host.split('.').any(|label| {
+        label.is_empty()
+            || !label
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    }) {
+        return None;
+    }
+    Some(host.to_ascii_lowercase())
+}
 pub async fn serve(server: Server, host: String, port: u16) -> Result<()> {
     let token = env::var("MCP_HTTP_BEARER_TOKEN")?;
     ensure!(token.len() >= 32, "HTTP bearer requires 32 characters");
     let expected = Arc::new(format!("Bearer {token}"));
-    let hosts = Arc::new(setting("MCP_ALLOWED_HOSTS", "").to_lowercase());
+    let hosts = Arc::new(
+        setting("MCP_ALLOWED_HOSTS", "")
+            .split(',')
+            .map(str::trim)
+            .filter_map(|s| {
+                s.parse::<std::net::Ipv6Addr>()
+                    .ok()
+                    .map(|ip| ip.to_string())
+                    .or_else(|| hostname(s))
+            })
+            .collect::<Vec<_>>(),
+    );
     let origins = Arc::new(setting("MCP_ALLOWED_ORIGINS", ""));
     let buckets = Arc::new(Mutex::new(HashMap::<IpAddr, (Instant, u32)>::new()));
     let guard = middleware::from_fn(
@@ -43,15 +83,15 @@ pub async fn serve(server: Server, host: String, port: u16) -> Result<()> {
                 }
                 if req.uri().path() != "/health" {
                     let h = req.headers();
-                    let host = h
+                    let name = h
                         .get("host")
                         .and_then(|v| v.to_str().ok())
-                        .and_then(|s| s.parse::<axum::http::uri::Authority>().ok())
+                        .and_then(hostname)
                         .ok_or(StatusCode::FORBIDDEN)?;
-                    let name = host.host().to_lowercase();
-                    if !matches!(name.as_str(), "localhost" | "127.0.0.1" | "[::1]")
+
+                    if !matches!(name.as_str(), "localhost" | "127.0.0.1" | "::1")
                         && !name.ends_with(".ts.net")
-                        && !hosts.split(',').any(|s| s.trim() == name)
+                        && !hosts.contains(&name)
                     {
                         return Err(StatusCode::FORBIDDEN);
                     }
@@ -103,4 +143,25 @@ pub async fn serve(server: Server, host: String, port: u16) -> Result<()> {
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hostname;
+    #[test]
+    fn authority_must_have_one_host_and_an_optional_port() {
+        assert_eq!(hostname("[FD7A::1]:3000").as_deref(), Some("fd7a::1"));
+        assert_eq!(hostname("Dev.TS.net").as_deref(), Some("dev.ts.net"));
+        for s in [
+            "",
+            ":3000",
+            "user@localhost",
+            "[::1]extra",
+            "localhost:bad",
+            "[host]",
+            "localhost:65536",
+        ] {
+            assert_eq!(hostname(s), None, "{s}");
+        }
+    }
 }
