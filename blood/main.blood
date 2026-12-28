@@ -1,0 +1,214 @@
+namespace tailnet
+
+struct Failure { message: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Spec {
+    name: str
+    title: Option<str> = .None
+    description: str
+    input_schema: std.json.Value
+    output_schema: std.json.Value
+    annotations: Option<mcp.Tool.Annotations> = .None
+}
+
+@derive(std.Json)
+struct Tools { tools: Vec<Spec> }
+@derive(std.Json)
+struct Resources { resources: Vec<mcp.Resource> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Templates { resource_templates: Vec<mcp.Resource.Template> }
+@derive(std.Json)
+struct Prompts { prompts: Vec<mcp.Prompt> }
+@derive(std.Json)
+struct Registry {
+    version: str
+    tools: Tools
+    resources: Resources
+    templates: Templates
+    prompts: Prompts
+}
+
+fn session(raw: str) -> mcp.Session fails { mcp.Error, std.json.Bad } {
+    let registry = std.json.decode<Registry>(raw)?
+    let tools = Vec.new<mcp.Tool>()
+    for spec in move registry.tools.tools {
+        tools.push(mcp.Tool {
+            name: spec.name
+            title: spec.title
+            description: .Some(spec.description)
+            input_schema: mcp.Schema.parse(spec.input_schema.encode())?
+            output_schema: .Some(mcp.Schema.parse(spec.output_schema.encode())?)
+            annotations: spec.annotations
+        })
+    }
+    let catalog = mcp.Catalog.new(
+        tools: move tools,
+        resources: .Static(registry.resources.resources),
+        resource_templates: registry.templates.resource_templates,
+        prompts: .Static(registry.prompts.prompts),
+    )?
+    mcp.Session.new(mcp.Session.Config.new("tailscale-mcp-server", registry.version), move catalog)?
+}
+
+fn argument(call: mcp.Prompt.Get, key: str) -> str {
+    for (name, value) in call.arguments {
+        if name == key { return value.clone() }
+    }
+    "unspecified"
+}
+
+fn prompt(call: mcp.Prompt.Get) -> str fails { Failure } {
+    if call.name == "diagnose_tailnet_connectivity" {
+        let source = argument(call, "sourceDevice")
+        let target = argument(call, "targetDevice")
+        return "Diagnose Tailscale connectivity using read-only tools only. Source: $source. Target: $target."
+    }
+    if call.name == "review_acl_change" {
+        let goal = argument(call, "goal")
+        for (key, policy) in call.arguments {
+            if key == "proposedPolicy" {
+                return "Review this Tailscale ACL/policy change for correctness, least privilege, tests, SSH exposure, tag ownership, and device posture impact. Goal: $goal.\n\n$policy"
+            }
+        }
+        fail Failure { message: "Missing proposedPolicy" }
+    }
+    fail Failure { message: "Unknown prompt" }
+}
+
+fn protocol(body: str) -> str fails { std.json.Bad } {
+    std.json.Cursor.new(body).field("params")?.field("_meta")?.field("io.modelcontextprotocol/protocolVersion")?.as_str()?
+}
+
+fn method_name(body: str) -> str fails { std.json.Bad } {
+    std.json.Cursor.new(body).field("method")?.as_str()?
+}
+
+fn dispatch(mut b: Backend, mut s: mcp.Session, move event: mcp.Event) needs { http.Client, std.sys.Process, std.sys.Clock } fails { mcp.Error } {
+    match move event {
+        .CallTool(call) => {
+            let result = match try tool(mut b, call.name, call.arguments_raw) {
+                .Ok(value) => {
+                    let obj = mcp.JsonObject.from_value(value)?
+                    let raw = obj.as_str().to_owned()
+                    mcp.Tool.Result { content: [.Text(raw)], structured: .Some(obj) }
+                }
+                .Err(err) => mcp.Tool.Result.error(err.message)
+            }
+            let _ = s.reply_tool(call.id, move result)
+        }
+        .ReadResource(call) => {
+            match try resource(mut b, call.uri) {
+                .Ok(text) => {
+                    let mime = if call.uri == "tailscale://acl/current" { "application/hujson" } else { "application/json" }
+                    let _ = s.reply_resource_contents(call.id, [.Text { uri: call.uri, mime_type: .Some(mime), text }])
+                }
+                .Err(err) => { let _ = s.reply_error(call.id, jsonrpc.RpcError.internal_error(err.message)) }
+            }
+        }
+        .GetPrompt(call) => {
+            match try prompt(call) {
+                .Ok(text) => {
+                    let _ = s.reply_prompt(call.id, mcp.Prompt.Result {
+                        messages: [mcp.Prompt.Message { role: .User, content: .Text(text) }]
+                    })
+                }
+                .Err(err) => { let _ = s.reply_error(call.id, jsonrpc.RpcError.invalid_params(err.message)) }
+            }
+        }
+        _ => ()
+    }
+}
+
+fn worker(listener: std.os.Fd, b: Backend, s: mcp.Session, limit: std.sync.Shared<std.sync.Mutex<RateLimit>>) -> std.Result<(),Failure> needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Client, std.sys.Process } {
+    let state = std.sync.Shared.new_mutex<State>(State { backend:b.clone(), base:s.clone() })
+    defer std.sync.Shared.release_mutex(move state)
+    let pool = http.WorkerPool.new(http.WorkerConfig { workers:1, offload:http.OffloadOptions { max_in_flight:16 } }) ?? return .Err(Failure { message:"HTTP worker unavailable" })
+    defer pool.release()
+    provide { Worker(state,limit), http.Ticker.None, http.SseHub.None, http.PipeLane.None, Server, http.Exchange.FromApp, http.WorkerLane.FromPool(pool) } {
+        scope {
+            let worker = fork { pool.run() }
+            defer { pool.close(); std.tasks.Task.join_ok(move worker) }
+            http.serve_exchange_on(listener,http.ServeOptions {}) catch {
+                _ => return .Err(Failure { message:"HTTP worker failed" })
+            }
+        }
+        .Ok(())
+    }
+}
+
+fn serve() needs { std.tasks.Tasks, http.Client, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll } fails { Failure, mcp.Error, mcp.stdio.Error, std.json.Bad, std.sys.IoError } {
+    let mode = env("MCP_TRANSPORT","stdio")
+    let host = env("MCP_HTTP_BIND_HOST","127.0.0.1")
+    let port = env("MCP_HTTP_PORT","3000")
+    let health = false
+    let args = std.os.args()
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i].clone()
+        i += 1
+        match flag {
+            "--stdio" => { mode = "stdio" }
+            "--http" => { mode = "http" }
+            "--host" | "--port" => {
+                require(i<args.len(),"Missing argument")?
+                if flag=="--port" { port=args[i].clone() } else { host=args[i].clone() }
+                i+=1
+            }
+            "--healthcheck" => { health = true }
+            "--help" | "-h" => {
+                std.sys.Stdio.eprintln("tailnet [--stdio | --healthcheck | --http --host 127.0.0.1 --port 3000]")
+                return
+            }
+            _ => fail Failure { message:"Unknown command line option" }
+        }
+    }
+    if health {
+        let _ = send(http.ClientRequest.get(health_url(host,port)?),3000,"")?
+        return
+    }
+    let b = backend()?
+    let s = session(catalog())?
+    if mode=="stdio" {
+        let runner = mcp.stdio.Runner.new()
+        while runner.next(mut s)? is .Some(event) { dispatch(mut b,mut s,move event)? }
+        return
+    }
+    require(mode=="http","Invalid transport")?
+    require(b.bearer.len()>=32,"HTTP bearer requires 32 characters")?
+    let n = std.num.parse_u64(port) ?? 0
+    require(n>0 && n<=65535,"Invalid port")?
+    let addr = std.sys.Ipv4Addr.parse(host) ?? fail Failure { message:"Expected IPv4 bind address" }
+    require(addr.text().starts_with("127."),"HTTP requires IPv4 loopback. Use a TLS proxy for remote access.")?
+    let workers: u64 = if b.risk==0 { 8 } else { 1 }
+    let listener = http.listen_on(addr.bits(),n.to_u16())?
+    defer { let _ = try std.sys.Net.close(move listener) }
+    let limit = std.sync.Shared.new_mutex<RateLimit>(RateLimit {})
+    defer std.sync.Shared.release_mutex(move limit)
+    let result = std.tasks.all_n<(),Failure>(workers,8,{ _ => worker(listener,b,s,limit) })
+    if move result is .Err(err) { fail err }
+}
+
+pub fn main() -> u8 {
+    provide { std.tasks.PoolTasks, std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http:true, allow_private_ips:true }) } {
+        try {
+            serve()?
+            0
+        } catch {
+            Failure { message } => { std.sys.Stdio.eprintln(message); 1 }
+            mcp.Error { message, .. } => { std.sys.Stdio.eprintln(message); 1 }
+            mcp.stdio.Error { message, .. } => { std.sys.Stdio.eprintln(message); 1 }
+            _ => { std.sys.Stdio.eprintln("Server initialization or I/O failed"); 1 }
+        }
+    }
+}
+
+fn health_url(host: str, port: str) -> str fails { Failure } {
+    let n = std.num.parse_u64(port) ?? 0
+    require(n>0 && n<=65535,"Invalid port")?
+    let addr = std.sys.Ipv4Addr.parse(host) ?? fail Failure { message:"Expected IPv4 bind address" }
+    let ip = if addr.bits()==0 { "127.0.0.1" } else { addr.text() }
+    "http://$ip:$n/health"
+}

@@ -1,0 +1,169 @@
+namespace tailnet
+
+struct Backend {
+    base: str
+    tail: str
+    risk: u64
+    token: str
+    expires: u64
+    timeout: u64
+    oauth_id: str
+    oauth_secret: str
+    cli_path: str
+    cli_env: Vec<str>
+    cli_timeout: u64
+    hosts: str
+    origins: str
+    bearer: str
+    specs: Vec<Spec>
+}
+
+fn env(key: str, fallback: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var(key) ?? fallback.clone()
+}
+
+fn duration(key: str) -> u64 needs { std.sys.Env } fails { Failure } {
+    let n = std.num.parse_u64(env(key,"30000")) ?? 0
+    require(n > 0 && n <= 2147483647,"Invalid timeout")?
+    n
+}
+
+fn encode(s: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out,s)
+    out
+}
+
+fn segment(s: str) -> str fails { Failure } {
+    require(s.trim() != "" && s != "." && s != "..","Invalid identifier")?
+    encode(s)
+}
+
+fn backend() -> Backend needs { std.sys.Env } fails { Failure } {
+    let url = std.url.parse(env("TAILSCALE_API_BASE_URL","https://api.tailscale.com")) ?? fail Failure { message:"Invalid API URL" }
+    require(url.userinfo == "" && !url.text.contains("?") && !url.text.contains("#"),"Invalid API URL")?
+    require(url.scheme == "https" || (url.scheme == "http" && (url.host == "localhost" || url.host == "127.0.0.1" || url.host == "[::1]")),"Require HTTPS or loopback")?
+    let root = if url.text.ends_with("/") { url.text.clone() } else { "${url.text}/" }
+    let risk: u64 = match env("TAILSCALE_ALLOWED_TOOL_RISK","read") {
+        "read" => 0, "write" => 1, "admin" => 2,
+        _ => fail Failure { message:"Unknown tool risk" }
+    }
+    let id = env("TAILSCALE_OAUTH_CLIENT_ID","")
+    let secret = env("TAILSCALE_OAUTH_CLIENT_SECRET","")
+    require((id == "") == (secret == ""),"Both OAuth credentials are required")?
+    let key = if id == "" { env("TAILSCALE_API_KEY","") } else { "" }
+    require(id != "" || key != "","Set TAILSCALE_API_KEY or OAuth credentials")?
+    let entries = Vec.new<str>()
+    for entry in std.sys.Env.vars_bytes() {
+        let key = entry.key.to_str() ?? ""
+        if key != "" && !key.starts_with("MCP_") && !key.starts_with("TAILSCALE_") {
+            entries.push("$key=${entry.value.to_str() ?? ""}")
+        }
+    }
+    let registry = std.json.decode<Registry>(catalog()) ?? fail Failure { message:"Invalid catalog" }
+    Backend {
+        base: "${root}api/v2/"
+        tail: "tailnet/${segment(env("TAILSCALE_TAILNET","-"))?}"
+        risk, token:key, expires:std.u64.MAX
+        timeout: duration("TAILSCALE_HTTP_TIMEOUT_MS")?
+        oauth_id:id, oauth_secret:secret
+        cli_path:env("TAILSCALE_CLI_PATH","tailscale")
+        cli_env:entries
+        cli_timeout:duration("TAILSCALE_CLI_TIMEOUT_MS")? * 1000000
+        hosts:env("MCP_ALLOWED_HOSTS","")
+        origins:env("MCP_ALLOWED_ORIGINS","")
+        bearer:env("MCP_HTTP_BEARER_TOKEN","")
+        specs: registry.tools.tools
+    }
+}
+
+fn send(move req: http.ClientRequest, ms: u64, token: str) -> str needs { http.Client } fails { Failure } {
+    let r = req.with_timeout(http.ClientTimeout { total_ms: ms })
+    let response = http.Client.execute(r) ?? fail Failure { message:"Tailscale request failed" }
+    let body = response.text() ?? fail Failure { message:"Invalid response" }
+    if !response.is_ok() {
+        let error = std.json.Value.parse(body) ?? .Null
+        let detail = diagnostic(text(error,"message"),[token.clone()])
+        fail Failure { message: "Tailscale returned ${response.status}: $detail" }
+    }
+    body
+}
+
+fn api(mut b: Backend, method: http.Method, path: str, payload: std.json.Value) -> std.json.Value needs { http.Client, std.sys.Clock } fails { Failure } {
+    if b.token == "" || b.expires <= std.sys.Clock.now() {
+        let id = encode(b.oauth_id)
+        let secret = encode(b.oauth_secret)
+        let form = "client_id=$id&client_secret=$secret"
+        let req = http.ClientRequest.post("${b.base}oauth/token").with_bytes_body(std.bytes.of_str(form))
+            .with_header("Content-Type","application/x-www-form-urlencoded") ?? fail Failure { message:"Invalid OAuth headers" }
+        let data = parse(send(move req,b.timeout,secret)?)?
+        b.token = text(data,"access_token")
+        require(b.token != "","Missing access token")?
+        b.expires = std.sys.Clock.now() + (std.num.clamp<u64>(number(data,"expires_in",0),60,86400)-60)*1000000000
+    }
+    let req = http.ClientRequest.new(method,"${b.base}$path").with_bearer(b.token) ?? fail Failure { message:"Invalid credentials" }
+    if path.ends_with("/acl") {
+        req = req.with_header("Accept","application/hujson") ?? fail Failure { message:"Invalid headers" }
+    }
+    if payload is .Str(raw) {
+        req = req.with_bytes_body(std.bytes.of_str(raw)).with_header("Content-Type","application/hujson") ?? fail Failure { message:"Invalid headers" }
+    } else if !payload.is_null() { req = req.with_json_body(payload.encode()) }
+    let body = send(move req,b.timeout,b.token)?
+    if body == "" { return .Null }
+    if path.ends_with("/acl") { return .Str(body) }
+    parse(body)?
+}
+
+fn get(mut b: Backend, path: str) -> std.json.Value needs { http.Client, std.sys.Clock } fails { Failure } {
+    let data = api(mut b,.Get,path,.Null)?
+    require(!data.is_null(),"Empty API response")?
+    data
+}
+
+fn cli(b: Backend, move args: Vec<str>) -> str needs { std.sys.Process } fails { Failure } {
+    let cmd = std.sys.command(b.cli_path)
+    cmd.args = move args
+    cmd.timeout_ns = b.cli_timeout
+    cmd.env = .Some(b.cli_env.clone())
+    let output = std.sys.run_bytes(cmd,16777216) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail Failure { message:"CLI timeout" }
+        std.sys.IoError { kind: .NotFound, .. } => fail Failure { message:"CLI unavailable" }
+        _ => fail Failure { message:"CLI failed" }
+    }
+    require(!output.timed_out,"CLI timeout")?
+    require(!output.truncated && output.stdout.len()+output.stderr.len() <= 16777216,"CLI exceeded the 16 MiB output limit")?
+    if output.status is .Code(0) { return std.text.from_utf8_lossy(output.stdout).trim() }
+    let detail = diagnostic(std.text.from_utf8_lossy(output.stderr),sensitive(cmd.args))
+    fail Failure { message:"CLI failed: $detail" }
+}
+
+fn sensitive(args: Vec<str>) -> Vec<str> {
+    let secrets = Vec.new<str>()
+    for i in 1..args.len() {
+        let arg = args[i].clone()
+        if !arg.starts_with("--") { secrets.push(move arg); continue }
+        let .Ok(pair) = try arg.split_once("=") else { continue }
+        match pair.before {
+            "--authkey" | "--hostname" | "--login-server" | "--advertise-routes" | "--exit-node" => {
+                if pair.after!="" { secrets.push(pair.after) }
+            }
+            _ => ()
+        }
+    }
+    secrets.sort_by_key({ x => std.u64.MAX-x.len() })
+    secrets
+}
+
+fn diagnostic(raw: str, args: Vec<str>) -> str {
+    let safe = raw.clone()
+    for arg in args { if arg!="" { safe = safe.replace(arg,"[redacted]") } }
+    let words = Vec.new<str>()
+    for word in safe.split_whitespace() {
+        let lower = word.lower()
+        if lower.starts_with("-") || lower.contains("bearer") || lower.contains("authorization") ||
+            lower.contains("tskey-") || lower.contains("token") || lower.contains("secret") || lower.contains("key=") { break }
+        words.push(word.clone())
+        if words.len()>=16 { break }
+    }
+    std.text.join(words," ")
+}

@@ -1,0 +1,170 @@
+namespace tailnet
+
+test "legacy handshake and modern metadata use independent sessions" {
+    let raw = r#"{"version":"1","tools":{"tools":[]},"resources":{"resources":[]},"templates":{"resourceTemplates":[]},"prompts":{"prompts":[]}}"#
+    let base = session(raw)?
+    let client = base.clone()
+    let _ = client.feed(r#"{"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"test","version":"1"},"capabilities":{}}}"#)
+    assert client.phase() is .Initializing
+    assert base.phase() is .Uninitialized
+    assert client.has_outbound()
+    assert !base.has_outbound()
+}
+
+test "read metadata only from the request envelope" {
+    let body = r#"{"method":"tools/call","params":{"arguments":{"method":"initialize"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#
+    assert method_name(body)? == "tools/call"
+    assert protocol(body)? == "2026-07-28"
+}
+
+test "the complete catalog has an explicit risk classification" {
+    let registry = std.json.decode<Registry>(catalog())?
+    assert registry.tools.tools.len() == 25
+    assert registry.resources.resources.len() == 3
+    assert registry.templates.resource_templates.len() == 1
+    assert registry.prompts.prompts.len() == 2
+    for spec in registry.tools.tools { assert risk(spec.name,"","") <= 2 }
+    assert risk("unknown","","") > 2
+    assert risk("device_action","","delete") == 2
+    assert risk("manage_dns","set_preferences","") == 1
+    assert risk("manage_dns","get_preferences","") == 0
+}
+
+test "conditional schema requirements preserve false and reject omitted arguments" {
+    let registry = std.json.decode<Registry>(catalog())?
+    for spec in registry.tools.tools {
+        if spec.name=="manage_dns" {
+            let missing = parse(r#"{"operation":"set_preferences"}"#)?
+            assert !valid(spec.input_schema,missing)
+            let input = parse(r#"{"operation":"set_preferences","magicDNS":false,"extra":true}"#)?
+            let args = normalize(spec.input_schema,input)?
+            assert field(args,"magicDNS")==.Bool(false)
+            assert field(args,"extra").is_null()
+        }
+    }
+}
+
+test "untrusted identifiers stay in their own URL segment" {
+    assert (try segment("..")) is .Err(_)
+    assert segment("a/b")? == "a%2Fb"
+    assert (try target("--help")) is .Err(_)
+}
+
+test "diagnostics keep credentials and command arguments private" {
+    assert diagnostic("invalid hostname --authkey=sample",sensitive(["up","--authkey=sample"]))=="invalid hostname"
+    assert diagnostic("invalid token: sample",[])=="invalid"
+    assert !diagnostic("denied sample",["sample"]).contains("sample")
+}
+
+test "the HTTP budget resets at the minute boundary" {
+    let limit = RateLimit {}
+    for _ in 0..120 { assert admit(mut limit,0) }
+    assert !admit(mut limit,59999999999)
+    assert admit(mut limit,60000000000)
+}
+
+test "a full page preserves inventory order unless paging is requested" {
+    let ds = parse(r#"[{"ID":"z","HostName":"web","online":false},{"id":"a","online":true}]"#)?
+    let first = device(ds.at(0)?,false)?
+    let second = device(ds.at(1)?,false)?
+    let all = page(ds,parse("{}")?)?
+    assert field(all,"devices")==array([first.clone(),second.clone()])
+    let sorted = page(ds,parse(r#"{"limit":2}"#)?)?
+    assert field(sorted,"devices")==array([second,first.clone()])
+    let filtered = page(ds,parse(r#"{"limit":1,"online":false}"#)?)?
+    assert field(filtered,"devices")==array([first])
+    assert field(filtered,"total")==num(1)
+    let offset = page(ds,parse(r#"{"query":"a","offset":1}"#)?)?
+    assert field(offset,"devices")==array([])
+    let invalid = parse(r#"[{"id":"a"},{}]"#)?
+    assert (try page(invalid,parse(r#"{"limit":1}"#)?)) is .Err(_)
+}
+
+test "inventory validation checks every row and nested item" {
+    let schema = parse(r#"{"type":"array","items":{"type":"object","required":["id","tags"],"additionalProperties":false,"properties":{"id":{"type":"string","minLength":1},"tags":{"type":"array","items":{"type":"string"}},"online":{"type":"boolean"}}}}"#)?
+    let good = parse(r#"{"id":"a","tags":["tag:web"],"online":false}"#)?
+    assert valid(schema,array([good.clone()]))
+    for bad in [
+        r#"{"id":"a"}"#,
+        r#"{"id":"","tags":[]}"#,
+        r#"{"id":"b","tags":["ok",false]}"#,
+        r#"{"id":"b","tags":[],"online":0}"#,
+        r#"{"id":"b","tags":[],"extra":true}"#
+    ] {
+        assert !valid(schema,array([good.clone(),parse(bad)?]))
+    }
+}
+
+test "connect distinguishes omitted and explicitly disabled options" {
+    let flags = connect_args(parse(r#"{"acceptDNS":false,"acceptRoutes":true}"#)?)?
+    assert flags.contains("--accept-dns=false")
+    assert flags.contains("--accept-routes=true")
+    assert connect_args(obj([]))?.len()==1
+}
+
+test "diagnostics redact longer user values before substrings and keep fixed arguments" {
+    let args = sensitive(["up","--hostname=host","--authkey=host-secret","--c=4","--timeout=1s"])
+    assert diagnostic("unsupported 4 host-secret host",args)=="unsupported 4 [redacted] [redacted]"
+    assert diagnostic("failed 4 peer4",sensitive(["ping","--c=4","peer4"]))=="failed 4 [redacted]"
+}
+
+test "health checks use the bind address and map wildcard to loopback" {
+    assert health_url("127.0.0.2","4000")?=="http://127.0.0.2:4000/health"
+    assert health_url("0.0.0.0","3000")?=="http://127.0.0.1:3000/health"
+    assert (try health_url("127.0.0.1","65536")) is .Err(_)
+}
+
+test "exit route approvals require a device but allow omitted routes" {
+    let registry = std.json.decode<Registry>(catalog())?
+    for spec in registry.tools.tools {
+        if spec.name=="manage_exit_nodes" {
+            for op in ["approve","revoke","advertise","stop_advertising"] {
+                assert !valid(spec.input_schema,obj([("operation",string(op))]))
+                assert valid(spec.input_schema,obj([("operation",string(op)),("deviceId",string("node"))]))
+                assert risk(spec.name,op,"")==2
+            }
+        }
+    }
+}
+
+test "audit timestamps require uppercase separators" {
+    let schema = parse(r#"{"type":"string","pattern":"RFC3339"}"#)?
+    assert valid(schema,string("2026-12-01T00:00:00Z"))
+    assert !valid(schema,string("2026-12-01t00:00:00Z"))
+    assert !valid(schema,string("2026-12-01T00:00:00z"))
+}
+
+test "proposal validation rejects stored-policy test arrays after HuJSON comments" {
+    assert proposal("/* proposal */ // next\n {}")
+    for raw in ["[]","// tests\n[{}]","/* tests */ []","/* unfinished {}","// {}","true",""] {
+        assert !proposal(raw)
+    }
+}
+
+test "policy validation distinguishes warnings from failed tests and explicit failures" {
+    assert policy_valid(obj([]))
+    assert policy_valid(parse(r#"{"message":"warnings","data":[{"warnings":["unused tag"]}]}"#)?)
+    for raw in [
+        r#"{"valid":false}"#,
+        r#"{"valid":false,"data":[{}]}"#,
+        r#"{"valid":"true"}"#,
+        r#"{"errors":["bad"]}"#,
+        r#"{"message":"failed","data":[]}"#,
+        r#"{"data":[{},{"errors":["bad"]}]}"#
+    ] { assert !policy_valid(parse(raw)?) }
+}
+
+test "summary reports missing fields separately from a failed settings request" {
+    let partial = summary_fields(parse(r#"{"name":"t","organization":7,"dns":null,"fileSharing":false,"networkLockEnabled":false}"#)?,[])
+    let registry = std.json.decode<Registry>(catalog())?
+    for spec in registry.tools.tools {
+        if spec.name=="get_tailnet_info" { assert valid(spec.output_schema,obj([("tailnet",partial.clone())])) }
+    }
+    assert field(partial,"complete")==.Bool(false)
+    assert field(partial,"fileSharing")==.Bool(false)
+    assert field(partial,"unavailable")==array([string("organization"),string("dns"),string("magicDNS")])
+    assert field(summary_fields(.Null,[]),"unavailable")==array([string("settings")])
+    let full = summary_fields(parse(r#"{"name":"t","organization":"o","dns":{},"magicDNSEnabled":true,"fileSharing":false,"networkLockEnabled":false}"#)?,[])
+    assert field(full,"complete")==.Bool(true)
+    assert field(full,"unavailable")==array([])
+}
