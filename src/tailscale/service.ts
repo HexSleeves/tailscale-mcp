@@ -12,10 +12,7 @@ export class TailscaleService {
   readonly api: TailscaleApiClient;
   readonly cli: TailscaleCliClient;
 
-  private constructor(
-    config: AppConfig,
-    private readonly logger: AppLogger,
-  ) {
+  private constructor(config: AppConfig, logger: AppLogger) {
     this.api = new TailscaleApiClient(config, logger);
     this.cli = new TailscaleCliClient(config.TAILSCALE_CLI_PATH, logger);
   }
@@ -36,24 +33,12 @@ export class TailscaleService {
     const apiResult = await this.api.listDevices({
       includeRoutes: options.includeRoutes,
     });
-    if (apiResult.success) {
-      return (apiResult.data ?? []).map(normalizeDevice).filter((device) => {
-        return (options.includeOffline ?? true)
-          ? true
-          : device.online !== false;
-      });
+    if (!apiResult.success) {
+      throw new Error(apiResult.error ?? "Failed to list devices");
     }
 
-    this.logger.warn("API device listing failed; trying CLI", apiResult.error);
-    const cliResult = await this.cli.listDevices();
-    if (!cliResult.success) {
-      throw new Error(
-        cliResult.error ?? apiResult.error ?? "Failed to list devices",
-      );
-    }
-
-    return (cliResult.data ?? []).map(normalizeDevice).filter((device) => {
-      return (options.includeOffline ?? true) ? true : device.online !== false;
+    return (apiResult.data ?? []).map(normalizeDevice).filter((device) => {
+      return options.includeOffline !== false || device.online !== false;
     });
   }
 
@@ -166,13 +151,7 @@ export class TailscaleService {
   async getTailnetSummary(): Promise<TailnetSummary> {
     const [tailnet, devices] = await Promise.all([
       this.api.getTailnetInfo(),
-      this.listDevices().catch((error) => {
-        this.logger.warn(
-          "Tailnet summary: device listing failed; returning summary without devices",
-          error instanceof Error ? error.message : error,
-        );
-        return [] as DeviceSummary[];
-      }),
+      this.listDevices(),
     ]);
     const record =
       tailnet.success && tailnet.data && typeof tailnet.data === "object"
