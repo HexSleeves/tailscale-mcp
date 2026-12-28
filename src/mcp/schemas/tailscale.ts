@@ -8,6 +8,8 @@ export const DeviceSummarySchema = z.object({
   online: z.boolean().optional(),
   authorized: z.boolean().optional(),
   lastSeen: z.string().optional(),
+  expires: z.string().optional(),
+  keyExpiryDisabled: z.boolean().optional(),
   addresses: z.array(z.string()).default([]),
   advertisedRoutes: z.array(z.string()).default([]),
   enabledRoutes: z.array(z.string()).default([]),
@@ -71,6 +73,11 @@ export function normalizeDevice(input: unknown): DeviceSummary {
           : undefined,
     authorized:
       typeof record.authorized === "boolean" ? record.authorized : undefined,
+    expires: typeof record.expires === "string" ? record.expires : undefined,
+    keyExpiryDisabled:
+      typeof record.keyExpiryDisabled === "boolean"
+        ? record.keyExpiryDisabled
+        : undefined,
     lastSeen:
       typeof record.lastSeen === "string"
         ? record.lastSeen

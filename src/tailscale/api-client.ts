@@ -75,6 +75,13 @@ export class TailscaleApiClient {
     });
   }
 
+  async configurationLogs(start: string, end: string) {
+    const query = new URLSearchParams({ start, end });
+    return this.request<unknown>(
+      `/tailnet/${this.tailnet}/logging/configuration?${query}`,
+    );
+  }
+
   async getTailnetInfo(): Promise<ApiResult<unknown>> {
     return this.getTailnetSettings();
   }

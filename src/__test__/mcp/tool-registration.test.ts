@@ -57,6 +57,13 @@ const ACL_TOOL_NAMES = [
 ];
 
 const ALL_TOOL_NAMES = [
+  "tailnet_health",
+  "diagnose_device",
+  "list_local_peers",
+  "validate_policy",
+  "preview_device_tags",
+  "configuration_history",
+  "device_key_expiry",
   ...DEVICE_TOOL_NAMES,
   ...NETWORK_TOOL_NAMES,
   ...ADMIN_TOOL_NAMES,

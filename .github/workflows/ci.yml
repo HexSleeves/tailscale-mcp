@@ -82,6 +82,8 @@ jobs:
           TAILSCALE_TAILNET: "-"
           LOG_LEVEL: error
         run: bash scripts/smoke-check-binary.sh ./dist/server 5
+      - name: Verify both MCP transports and protocol versions
+        run: timeout 30 bun scripts/transport-check.ts
 
       - name: Audit dependencies
         run: bun audit --audit-level=moderate

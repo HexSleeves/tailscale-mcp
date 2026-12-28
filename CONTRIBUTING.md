@@ -176,3 +176,7 @@ The workflow is idempotent: it skips the npm publish step if the version already
 ## Security Issues
 
 Please do not open a public GitHub issue for security vulnerabilities. Follow the disclosure process in [SECURITY.md](SECURITY.md).
+
+## MCP operation changes
+
+Update discovery schemas, risk checks, public client tests and README examples together. For mutations, test missing inputs and denied calls with a fake upstream and assert zero writes. After building the binary, run `bun scripts/transport-check.ts` to exercise both wire versions on stdio and authenticated loopback HTTP.

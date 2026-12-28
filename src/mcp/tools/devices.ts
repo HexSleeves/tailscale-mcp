@@ -11,6 +11,12 @@ import type { ServerWithTools, ToolContext } from "./types.js";
 
 const ListDevicesInputSchema = z.object({
   includeRoutes: z.boolean().default(false),
+  query: z.string().trim().min(1).optional(),
+  tag: z.string().trim().min(1).optional(),
+  os: z.string().trim().min(1).optional(),
+  online: z.boolean().optional(),
+  offset: z.int().nonnegative().default(0),
+  limit: z.int().min(1).max(500).optional(),
   includeOffline: z.boolean().default(true),
 });
 
@@ -41,17 +47,38 @@ export function registerDeviceTools(
     async (input): Promise<CallToolResult> => {
       try {
         requireRisk(context.config, "read");
-        const devices = await context.tailscale.listDevices(input);
+        const query = input.query?.toLowerCase();
+        const matches = (await context.tailscale.listDevices(input)).filter(
+          (d) =>
+            (!input.tag || d.tags.includes(input.tag)) &&
+            (!input.os || d.os?.toLowerCase() === input.os.toLowerCase()) &&
+            (input.online === undefined || d.online === input.online) &&
+            (!query ||
+              [d.id, d.name, d.hostname, ...d.addresses, ...d.tags].some(
+                (value) => value?.toLowerCase().includes(query),
+              )),
+        );
+        if (input.limit || input.offset)
+          matches.sort((a, b) => a.id.localeCompare(b.id));
+        const devices = matches.slice(
+          input.offset,
+          input.limit ? input.offset + input.limit : undefined,
+        );
+        const end = input.offset + devices.length;
         const visibleDevices = input.includeRoutes
           ? devices
           : devices.map(
               ({ advertisedRoutes, enabledRoutes, ...device }) => device,
             );
 
-        return {
-          structuredContent: { ...inventoryStatus, devices: visibleDevices },
-          content: jsonContent({ ...inventoryStatus, devices: visibleDevices }),
+        const result = {
+          ...inventoryStatus,
+          devices: visibleDevices,
+          total: matches.length,
+          complete: devices.length === matches.length,
+          nextOffset: end < matches.length ? end : null,
         };
+        return { structuredContent: result, content: jsonContent(result) };
       } catch (error) {
         return toMcpError(error);
       }
