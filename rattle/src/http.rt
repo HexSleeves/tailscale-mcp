@@ -8,6 +8,7 @@ use wire::{Json, parse};
 
 type Headers = BTreeMap<String, String>;
 type Buckets = Mutex<BTreeMap<String, (Instant, u32)>>;
+const MAX_REQUESTS: usize = 32;
 const MAX_HEAD: usize = 32768;
 const PREFLIGHT: &str = "Access-Control-Allow-Methods: POST\r\nAccess-Control-Allow-Headers: Authorization, Content-Type, Accept, Mcp-Protocol-Version, Mcp-Method, Mcp-Name, Mcp-Session-Id, Last-Event-ID\r\nAccess-Control-Max-Age: 600\r\n";
 
@@ -57,6 +58,7 @@ struct Request {
     headers: Headers,
     body: Vec<u8>,
     started: Instant,
+    keep_alive: bool,
 }
 
 fn receive(socket: &mut TcpStream, started: Instant, bytes: &mut [u8]) -> Result<usize, u16> {
@@ -94,7 +96,8 @@ fn request(socket: &mut TcpStream) -> Result<Request, u16> {
     let mut first = lines.next().ok_or(400u16)?.split(' ');
     let method = first.next().ok_or(400u16)?.to_owned();
     let path = first.next().ok_or(400u16)?.to_owned();
-    if !matches!(first.next(), Some("HTTP/1.1") | Some("HTTP/1.0")) || first.next().is_some() {
+    let version = first.next();
+    if !matches!(version, Some("HTTP/1.1") | Some("HTTP/1.0")) || first.next().is_some() {
         return Err(400);
     }
     let mut headers = Headers::new();
@@ -116,8 +119,11 @@ fn request(socket: &mut TcpStream) -> Result<Request, u16> {
             return Err(400);
         }
     }
+    let keep_alive = version == Some("HTTP/1.1")
+        && header(&headers, "connection").eq_ignore_ascii_case("keep-alive");
     let body = buf.split_off(split + 4);
     Ok(Request {
+        keep_alive,
         method,
         path,
         headers,
@@ -181,7 +187,7 @@ fn dispatch(
     Ok(server.rpc(&doc, true))
 }
 
-fn send(socket: &mut TcpStream, code: u16, extra: &str, body: &str) {
+fn send(socket: &mut TcpStream, code: u16, extra: &str, body: &str, keep_alive: bool) -> bool {
     let status = match code {
         200 => "OK",
         202 => "Accepted",
@@ -200,9 +206,10 @@ fn send(socket: &mut TcpStream, code: u16, extra: &str, body: &str) {
         _ => "Bad Request",
     };
     let head = format!(
-        "HTTP/1.1 {} {}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{}\r\n",
+        "HTTP/1.1 {} {}\r\nConnection: {}\r\nCache-Control: no-store\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{}\r\n",
         code,
         status,
+        if keep_alive { "keep-alive" } else { "close" },
         body.len(),
         extra
     );
@@ -211,42 +218,47 @@ fn send(socket: &mut TcpStream, code: u16, extra: &str, body: &str) {
         while !part.is_empty() {
             let left = Duration::from_secs(10).saturating_sub(started.elapsed());
             if left.is_zero() || socket.set_write_timeout(Some(left)).is_err() {
-                return;
+                return false;
             }
             match socket.write(part) {
-                Ok(0) | Err(_) => return,
+                Ok(0) | Err(_) => return false,
                 Ok(n) => part = &part[n..],
             }
         }
     }
-    // An early rejection can leave unread bytes. Send FIN before dropping the socket.
-    let _ = socket.shutdown(Shutdown::Write);
+    keep_alive
 }
 
-fn handle(server: &Server, socket: &mut TcpStream, buckets: &Buckets, address: String) {
+fn handle(
+    server: &Server,
+    socket: &mut TcpStream,
+    buckets: &Buckets,
+    address: String,
+    last: bool,
+) -> bool {
     let mut req = match request(socket) {
         Ok(req) => req,
-        Err(status) => return send(socket, status, "", ""),
+        Err(status) => return send(socket, status, "", "", false),
     };
     if req.path == "/health" && req.method == "GET" {
-        return send(socket, 200, "", r#"{"status":"ok"}"#);
+        return send(socket, 200, "", r#"{"status":"ok"}"#, false);
     }
     if req.path != "/mcp" {
-        return send(socket, 404, "", "");
+        return send(socket, 404, "", "", false);
     }
     if !admit(buckets, address) {
-        return send(socket, 429, "", "");
+        return send(socket, 429, "", "", false);
     }
     let Some(host) = config::hostname(header(&req.headers, "host")) else {
-        return send(socket, 403, "", "");
+        return send(socket, 403, "", "", false);
     };
     if !config::loopback(&host) && !host.ends_with(".ts.net") && !server.cfg.hosts.contains(&host) {
-        return send(socket, 403, "", "");
+        return send(socket, 403, "", "", false);
     }
     let mut extra = String::new();
     if let Some(origin) = req.headers.get("origin") {
         if !server.cfg.origins.contains(origin) {
-            return send(socket, 403, "", "");
+            return send(socket, 403, "", "", false);
         }
         extra = format!(
             "Vary: Origin\r\nAccess-Control-Allow-Origin: {}\r\n",
@@ -257,8 +269,11 @@ fn handle(server: &Server, socket: &mut TcpStream, buckets: &Buckets, address: S
         extra.push_str(PREFLIGHT);
     }
     match dispatch(server, &mut req, socket) {
-        Ok((code, body)) => send(socket, code, &extra, &body),
-        Err(status) => send(socket, status, &extra, ""),
+        Ok((code, body)) => {
+            let reuse = !last && req.keep_alive && code == 200;
+            send(socket, code, &extra, &body, reuse)
+        }
+        Err(status) => send(socket, status, &extra, "", false),
     }
 }
 
@@ -267,12 +282,27 @@ pub fn serve(server: Server) -> Res<()> {
         .map_err(|_| "Could not bind MCP HTTP listener")?;
     let buckets = Mutex::new(BTreeMap::new());
     std::thread::scope(|scope| {
-        for _ in 0..8 {
+        for _ in 0..16 {
             scope.spawn(|| {
                 loop {
                     match listener.accept() {
                         Ok((mut socket, peer)) => {
-                            handle(&server, &mut socket, &buckets, peer.ip().to_string())
+                            let _ = socket.set_nodelay(true);
+                            let address = peer.ip().to_string();
+                            for i in 1..=MAX_REQUESTS {
+                                let last = i == MAX_REQUESTS;
+                                if !handle(&server, &mut socket, &buckets, address.clone(), last) {
+                                    break;
+                                }
+                                let idle = Duration::from_millis(100);
+                                if socket.set_read_timeout(Some(idle)).is_err()
+                                    || !matches!(socket.peek(&mut [0u8; 1]), Ok(1))
+                                {
+                                    break;
+                                }
+                            }
+                            // An early rejection can leave unread bytes. Send FIN before dropping the socket.
+                            let _ = socket.shutdown(Shutdown::Write);
                         }
                         Err(e)
                             if matches!(

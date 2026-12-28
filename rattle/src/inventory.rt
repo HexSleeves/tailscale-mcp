@@ -140,8 +140,12 @@ impl Server {
     pub fn list(&self, args: &Json) -> Res<Json> {
         let routes = matches!(args.field("includeRoutes"), Json::Bool(true));
         let mut items = self.inventory(routes)?;
-        let query = args.string("query").to_lowercase();
-        items.retain(|d| matches_device(d, args, &query));
+        if args.fields().iter().any(|(key, _)| {
+            !matches!(key.as_str(), "offset" | "limit" | "includeRoutes")
+        }) {
+            let query = args.string("query").to_lowercase();
+            items.retain(|d| matches_device(d, args, &query));
+        }
         let total = items.len();
         let offset = args.field("offset").integer().unwrap_or(0).min(total);
         let limit = args.field("limit").integer();
@@ -150,8 +154,8 @@ impl Server {
         }
         let end = guards::page_end(total, offset, limit.unwrap_or(total));
         let mut page = Vec::with_capacity(end - offset);
-        for raw in &items[offset..end] {
-            page.push(device(raw, routes)?);
+        for raw in items.into_iter().skip(offset).take(end - offset) {
+            page.push(device(&raw, routes)?);
         }
         Ok(obj([
             ("source", text("rest")),

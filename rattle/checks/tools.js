@@ -84,6 +84,17 @@ test("modern clients can read the four resource forms and render both prompts", 
   assert.equal(mock.requests.length, 5);
 });
 
+test("repeated reads reuse the upstream connection and return fresh data", async (t) => {
+  let revision = 0;
+  const mock = await api(t, () => ({ devices: [{ id: String(++revision) }] }));
+  const client = await stdio(t, mock.env);
+  for (const id of ["1", "2"]) {
+    const result = await call(client, "list_devices");
+    assert.equal(result.devices[0].id, id);
+  }
+  assert.equal(mock.requests[0].port, mock.requests[1].port);
+});
+
 test("inventory uses REST aliases, filters before paging, and only requests routes when needed", async (t) => {
   const mock = await api(t, () => ({ devices }));
   const client = await stdio(t, mock.env);

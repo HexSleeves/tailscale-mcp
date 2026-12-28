@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
+import { Agent, request } from "node:http";
 import { connect } from "node:net";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -47,6 +48,26 @@ async function raw(port, lines) {
   for await (const chunk of socket) data += chunk;
   return Number(data.split(" ")[1]);
 }
+
+test("keep-alive authenticates each request and closes on rejection", async (t) => {
+  const { url } = await httpServer(t);
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  t.after(() => agent.destroy());
+  async function ping(auth) {
+    const req = request(url, {
+      method: "POST",
+      headers: { ...headers, authorization: auth },
+      agent,
+    });
+    req.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }));
+    const [res] = await once(req, "response");
+    res.resume();
+    await once(res, "end");
+    return [res.statusCode, req.reusedSocket, res.headers.connection];
+  }
+  assert.deepEqual(await ping(authorization), [200, false, "keep-alive"]);
+  assert.deepEqual(await ping("Bearer invalid"), [401, true, "close"]);
+});
 
 test("the modern SDK can discover, call tools, use resource URIs and get prompts over HTTP", async (t) => {
   const mock = await api(t, () => ({ devices: [{ id: "router" }] }));

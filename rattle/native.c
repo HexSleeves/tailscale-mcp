@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <openssl/crypto.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdbool.h>
@@ -88,7 +89,27 @@ static bool add_header(struct curl_slist **list, const char *value, size_t len) 
     return true;
 }
 
-bool init_http(void) { return curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK; }
+static pthread_key_t reader;
+
+static void close_reader(void *handle) { curl_easy_cleanup(handle); }
+
+bool init_http(void) {
+    return curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK &&
+           pthread_key_create(&reader, close_reader) == 0;
+}
+
+// Keep each worker's GET connections warm. Writes always start with a fresh connection.
+static CURL *read_handle(void) {
+    CURL *curl = pthread_getspecific(reader);
+    if (!curl) {
+        curl = curl_easy_init();
+        if (curl && pthread_setspecific(reader, curl) != 0) {
+            curl_easy_cleanup(curl);
+            return NULL;
+        }
+    }
+    return curl;
+}
 
 int64_t fetch_bytes(const char *url, size_t url_len, uint8_t method, const char *auth,
                     size_t auth_len, const char *media, size_t media_len, const char *body,
@@ -96,7 +117,7 @@ int64_t fetch_bytes(const char *url, size_t url_len, uint8_t method, const char 
     discard(0);
     if (!url_len || memchr(url, 0, url_len) || !timeout_ms)
         return FAILED;
-    CURL *curl = curl_easy_init();
+    CURL *curl = method == 0 ? read_handle() : curl_easy_init();
     if (!curl)
         return FAILED;
     int error = 0;
@@ -141,7 +162,10 @@ int64_t fetch_bytes(const char *url, size_t url_len, uint8_t method, const char 
     else if (code == CURLE_OK && status >= 100)
         result = status >= 200 && status < 300 && status != 206 ? (int64_t)output.size : -status;
 done:
-    curl_easy_cleanup(curl);
+    if (method == 0)
+        curl_easy_reset(curl);
+    else
+        curl_easy_cleanup(curl);
     curl_slist_free_all(headers);
     free(address);
     return result < 0 ? discard(result) : result;

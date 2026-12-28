@@ -35,6 +35,7 @@ export async function api(t, respond) {
     req.setEncoding("utf8");
     for await (const chunk of req) body += chunk;
     const call = {
+      port: req.socket.remotePort,
       path: req.url,
       method: req.method,
       headers: req.headers,

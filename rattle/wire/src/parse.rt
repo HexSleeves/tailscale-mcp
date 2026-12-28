@@ -97,10 +97,18 @@ impl<'a> Parser<'a> {
             }
         }
         // Duplicate members can make the permission check and the receiver disagree.
-        let mut keys: Vec<&str> = pairs.iter().map(|(key, _)| key.as_str()).collect();
-        keys.sort_unstable();
-        if keys.windows(2).any(|w| w[0] == w[1]) {
-            return None;
+        if pairs.len() <= 12 {
+            for (i, (name, _)) in pairs.iter().enumerate() {
+                if pairs[..i].iter().any(|(key, _)| key == name) {
+                    return None;
+                }
+            }
+        } else {
+            let mut keys: Vec<&str> = pairs.iter().map(|(key, _)| key.as_str()).collect();
+            keys.sort_unstable();
+            if keys.windows(2).any(|w| w[0] == w[1]) {
+                return None;
+            }
         }
         Some(Json::Object(pairs))
     }

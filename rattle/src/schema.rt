@@ -22,6 +22,15 @@ fn pattern_matches(pattern: &str, value: &str) -> bool {
 }
 
 pub fn valid(schema: &Json, value: &Json) -> bool {
+    if let [(key, kind)] = schema.fields() {
+        if key == "type" {
+            match kind.as_str() {
+                Some("string") => return matches!(value, Json::Text(_)),
+                Some("boolean") => return matches!(value, Json::Bool(_)),
+                _ => {}
+            }
+        }
+    }
     if let Some(expected) = schema.get("const") {
         if value != expected {
             return false;
@@ -87,18 +96,13 @@ pub fn valid(schema: &Json, value: &Json) -> bool {
                 }
             }
             let properties = schema.field("properties");
-            for (name, rule) in properties.fields() {
-                if let Some(item) = value.get(name) {
-                    if !valid(rule, item) {
-                        return false;
-                    }
+            let closed = matches!(schema.get("additionalProperties"), Some(Json::Bool(false)));
+            for (name, item) in value.fields() {
+                match properties.get(name) {
+                    Some(rule) if !valid(rule, item) => return false,
+                    None if closed => return false,
+                    _ => {}
                 }
-            }
-            if matches!(schema.get("additionalProperties"), Some(Json::Bool(false))) {
-                return value
-                    .fields()
-                    .iter()
-                    .all(|(k, _)| properties.get(k).is_some());
             }
             true
         }
