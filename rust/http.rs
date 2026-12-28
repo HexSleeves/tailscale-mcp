@@ -6,6 +6,7 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
+    serve::ListenerExt,
 };
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
@@ -230,7 +231,9 @@ pub async fn serve(server: Server, host: String, port: u16) -> Result<()> {
     ensure!(port != 0, "Invalid port");
     let listener = tokio::net::TcpListener::bind((host, port)).await?;
     axum::serve(
-        listener,
+        listener.tap_io(|stream| {
+            let _ = stream.set_nodelay(true);
+        }),
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .await?;

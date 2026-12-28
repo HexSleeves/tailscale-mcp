@@ -295,6 +295,7 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 | `MCP_TRANSPORT` | `stdio` | Transport mode: `stdio` or `http` |
 | `MCP_HTTP_BIND_HOST` | `127.0.0.1` | Host to bind in HTTP mode |
 | `MCP_HTTP_PORT` | `3000` | Port to bind in HTTP mode |
+| `TOKIO_WORKER_THREADS` | Up to 2 | Rust runtime workers. Set in the process environment to override the default for CPU-heavy workloads. |
 | `MCP_HTTP_BEARER_TOKEN` | — | Required for HTTP mode (minimum 32 characters) |
 | `MCP_ALLOWED_HOSTS` | — | Comma-separated additional allowed HTTP Host header values |
 | `MCP_ALLOWED_ORIGINS` | — | Exact comma-separated browser origins, e.g. `https://mcp.example.ts.net`. Unset rejects all Origin headers. Native clients may omit Origin. |

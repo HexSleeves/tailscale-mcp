@@ -175,6 +175,16 @@ impl Backend {
         self.request(Method::DELETE, path, V::Null).await
     }
     async fn request(&self, method: Method, path: &str, value: V) -> Result<V> {
+        let text = self.request_text(method, path, value).await?;
+        if text.is_empty() {
+            return Ok(V::Null);
+        }
+        if path.ends_with("/acl") {
+            return Ok(V::String(text));
+        }
+        serde_json::from_str(&text).context("Invalid Tailscale response")
+    }
+    pub async fn request_text(&self, method: Method, path: &str, value: V) -> Result<String> {
         let token = self.token().await?;
         let mut request = self
             .client
@@ -205,13 +215,6 @@ impl Backend {
             ensure!(!detail.is_empty(), "Tailscale returned {status}");
             bail!("Tailscale returned {status}: {detail}");
         }
-        let text = response.text().await.context("Tailscale response failed")?;
-        if text.is_empty() {
-            return Ok(V::Null);
-        }
-        if path.ends_with("/acl") {
-            return Ok(V::String(text));
-        }
-        serde_json::from_str(&text).context("Invalid Tailscale response")
+        response.text().await.context("Tailscale response failed")
     }
 }
