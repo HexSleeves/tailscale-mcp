@@ -144,7 +144,7 @@ impl Client {
 }
 
 #[tokio::test]
-async fn inventory_diagnostics_and_resources() {
+async fn tool_discovery_and_device_inventory() {
     let mut c = Client::start("read").await;
     assert_eq!(
         c.rpc("tools/list", json!({})).await["tools"]
@@ -169,6 +169,12 @@ async fn inventory_diagnostics_and_resources() {
         "a"
     );
     assert_eq!(c.tool("tailnet_health", json!({})).await["offline"], 1);
+    assert_only_token_post(&c);
+}
+
+#[tokio::test]
+async fn settings_availability_matches_the_resource() {
+    let mut c = Client::start("read").await;
     let info = c.tool("get_tailnet_info", json!({})).await;
     let summary = &info["tailnet"];
     assert_eq!(summary["complete"], false);
@@ -196,6 +202,15 @@ async fn inventory_diagnostics_and_resources() {
     );
     let data: V = serde_json::from_str(resource["contents"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(&data, summary);
+    assert_only_token_post(&c);
+}
+
+#[tokio::test]
+async fn read_only_diagnostics() {
+    let mut c = Client::start("read").await;
+    c.denied("manage_dns", json!({"operation":"get_nameservers"}))
+        .await;
+
     assert_eq!(
         c.tool("device_key_expiry", json!({})).await["keys"][0]["expired"],
         true
@@ -219,6 +234,12 @@ async fn inventory_diagnostics_and_resources() {
         logs["events"][0],
         json!({"action":"UPDATE","eventTime":"2025-01-01T00:00:00Z"})
     );
+    assert_only_token_post(&c);
+}
+
+#[tokio::test]
+async fn resource_and_prompt_discovery() {
+    let mut c = Client::start("read").await;
     assert_eq!(
         c.rpc("resources/list", json!({})).await["resources"]
             .as_array()
@@ -268,12 +289,20 @@ async fn inventory_diagnostics_and_resources() {
                 .contains(value)
         );
     }
-    let log = c.requests.lock().unwrap();
-    assert_eq!(
-        log.iter().filter(|line| line.starts_with("POST")).count(),
-        1
-    );
+    assert_only_token_post(&c);
 }
+
+fn assert_only_token_post(c: &Client) {
+    let log = c.requests.lock().unwrap();
+    let mut posts = log.iter().filter(|line| line.starts_with("POST"));
+    assert!(
+        posts
+            .next()
+            .is_some_and(|line| line.starts_with("POST /api/v2/oauth/token "))
+    );
+    assert!(posts.next().is_none());
+}
+
 #[tokio::test]
 async fn audit_window_compares_instants_to_the_nanosecond() {
     let mut c = Client::start("read").await;
@@ -315,6 +344,11 @@ async fn rejected_writes_never_reach_tailscale() {
     .await;
     c.denied("connect_network", json!({})).await;
     assert!(c.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn policy_validation_never_updates_the_policy() {
+    let mut c = Client::start("read").await;
     assert_eq!(
         c.tool(
             "validate_policy",
@@ -336,8 +370,6 @@ async fn rejected_writes_never_reach_tailscale() {
             .await["valid"],
         false
     );
-    c.denied("manage_dns", json!({"operation":"get_nameservers"}))
-        .await;
     let error = c
         .rpc(
             "tools/call",
@@ -350,6 +382,10 @@ async fn rejected_writes_never_reach_tailscale() {
             && !text.contains("fixture-token")
             && !text.contains("unknown.token.value")
     );
+}
+
+#[tokio::test]
+async fn missing_admin_payloads_never_reach_tailscale() {
     let mut admin = Client::start("admin").await;
     for (name, op) in [
         ("manage_dns", "set_nameservers"),
@@ -385,6 +421,33 @@ async fn rejected_writes_never_reach_tailscale() {
     }
     assert!(admin.requests.lock().unwrap().is_empty());
 }
+#[tokio::test]
+async fn route_and_exit_node_writes_keep_distinct_permissions_and_results() {
+    let mut writer = Client::start("write").await;
+    let exit = json!({"operation":"advertise","deviceId":"a","routes":["0.0.0.0/0"]});
+    writer.denied("manage_exit_nodes", exit.clone()).await;
+    assert!(writer.requests.lock().unwrap().is_empty());
+    let routes = writer
+        .tool(
+            "manage_routes",
+            json!({"action":"disable","deviceId":"a","routes":["10.0.0.0/8"]}),
+        )
+        .await;
+    assert_eq!(routes, json!({"message":"Updated routes for a"}));
+    assert_eq!(
+        writer.requests.lock().unwrap().last().unwrap(),
+        r#"POST /api/v2/device/a/routes {"routes":[]}"#
+    );
+
+    let mut admin = Client::start("admin").await;
+    let result = admin.tool("manage_exit_nodes", exit).await;
+    assert_eq!(result, json!({"data":{"message":"Updated routes for a"}}));
+    assert_eq!(
+        admin.requests.lock().unwrap().last().unwrap(),
+        r#"POST /api/v2/device/a/routes {"routes":["10.0.0.0/8","0.0.0.0/0"]}"#
+    );
+}
+
 #[tokio::test]
 async fn admin_dispatch_and_explicit_values() {
     let mut c = Client::start("admin").await;

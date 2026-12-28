@@ -77,6 +77,27 @@ fn normalize_devices(mut rows: Vec<V>, routes: bool) -> Result<Vec<V>> {
     Ok(rows)
 }
 
+fn matches_device(d: &V, a: &V, query: &str) -> bool {
+    let contains = |x: &V| x.as_str().is_some_and(|s| s.to_lowercase().contains(query));
+    (a["includeOffline"] != false || d["online"] != false)
+        && (a["online"].is_null() || a["online"] == d["online"])
+        && a["os"].as_str().is_none_or(|os| {
+            d["os"]
+                .as_str()
+                .is_some_and(|v| v.eq_ignore_ascii_case(os.trim()))
+        })
+        && (a["tag"].is_null()
+            || d["tags"]
+                .as_array()
+                .is_some_and(|tags| tags.contains(&a["tag"])))
+        && (query.is_empty()
+            || ["id", "name", "hostname"].iter().any(|k| contains(&d[k]))
+            || ["addresses", "tags"].iter().any(|k| {
+                d[k].as_array()
+                    .is_some_and(|values| values.iter().any(contains))
+            }))
+}
+
 fn page(raw: Vec<V>, a: &V) -> Result<V> {
     let query = a["query"]
         .as_str()
@@ -91,25 +112,6 @@ fn page(raw: Vec<V>, a: &V) -> Result<V> {
         || a["os"].is_string()
         || !a["tag"].is_null()
         || !query.is_empty();
-    let matches = |d: &V| {
-        let contains = |x: &V| {
-            x.as_str()
-                .is_some_and(|s| s.to_lowercase().contains(&query))
-        };
-        (a["includeOffline"] != false || d["online"] != false)
-            && (a["online"].is_null() || a["online"] == d["online"])
-            && a["os"].as_str().is_none_or(|os| {
-                d["os"]
-                    .as_str()
-                    .is_some_and(|v| v.eq_ignore_ascii_case(os.trim()))
-            })
-            && (a["tag"].is_null() || d["tags"].as_array().unwrap().contains(&a["tag"]))
-            && (query.is_empty()
-                || ["id", "name", "hostname"].iter().any(|k| contains(&d[k]))
-                || ["addresses", "tags"]
-                    .iter()
-                    .any(|k| d[k].as_array().unwrap().iter().any(contains)))
-    };
     let limit = a["limit"].as_u64().unwrap_or(raw.len() as u64) as usize;
     let (total, items) = if paged && !filtered {
         let mut rows = raw
@@ -127,7 +129,7 @@ fn page(raw: Vec<V>, a: &V) -> Result<V> {
     } else {
         let mut devices = normalize_devices(raw, routes)?;
         if filtered {
-            devices.retain(matches);
+            devices.retain(|device| matches_device(device, a, &query));
         }
         let total = devices.len();
         if paged {
@@ -236,102 +238,107 @@ impl Backend {
                 let offline = count("online", false);
                 json!({"total":ds.len(),"online":online,"offline":offline,"unknown":ds.len()-online-offline,"unauthorized":count("authorized",false)})
             }
-            "diagnose_device" => {
-                let id = api::segment(a["deviceId"].as_str().context("Missing device")?)?;
-                let mut d = device(&self.get(&format!("device/{id}")).await?)?;
-                let routes = self.get(&format!("device/{id}/routes")).await?;
-                let advertised = self::routes(&routes, "advertisedRoutes")?;
-                let enabled = self::routes(&routes, "enabledRoutes")?;
-                let pending = advertised
-                    .iter()
-                    .filter(|r| !enabled.contains(r))
-                    .collect::<Vec<_>>();
-                d["advertisedRoutes"] = json!(advertised);
-                d["enabledRoutes"] = json!(enabled);
-                let mut findings = vec![];
-                if d["online"] == false {
-                    findings.push("Device reports offline")
-                }
-                if d["authorized"] == false {
-                    findings.push("Device needs authorization")
-                }
-                if !pending.is_empty() {
-                    findings.push("Advertised routes are not enabled")
-                }
-                json!({"device":d,"pendingRoutes":pending,"findings":findings})
-            }
-            "configuration_history" => {
-                let start = a["start"].as_str().context("Missing start")?;
-                let end = a["end"].as_str().context("Missing end")?;
-                let duration = end.parse::<Timestamp>()? - start.parse::<Timestamp>()?;
-                ensure!(
-                    duration > SignedDuration::ZERO && duration <= SignedDuration::from_hours(24),
-                    "Expected a positive interval up to one day"
-                );
-                let query = reqwest::Url::parse_with_params(
-                    "https://localhost/",
-                    [("start", start), ("end", end)],
-                )?;
-                let response = self
-                    .get(&format!(
-                        "{}/logging/configuration?{}",
-                        self.tail,
-                        query.query().unwrap()
-                    ))
-                    .await?;
-                let logs = response["logs"]
-                    .as_array()
-                    .context("Invalid audit events")?;
-                let limit = a["limit"].as_u64().unwrap_or(50) as usize;
-                let mut events = logs[logs.len().saturating_sub(limit)..].to_vec();
-                for e in &mut events {
-                    e.as_object_mut()
-                        .context("Invalid audit event")?
-                        .retain(|k, _| {
-                            matches!(k.as_str(), "action" | "eventTime" | "actor" | "target")
-                        });
-                    for key in ["actor", "target"] {
-                        if let Some(p) = e.get_mut(key).and_then(V::as_object_mut) {
-                            p.retain(|k, _| {
-                                matches!(
-                                    k.as_str(),
-                                    "id" | "type" | "displayName" | "name" | "property"
-                                )
-                            });
-                        }
-                    }
-                }
-                json!({"events":events,"total":logs.len()})
-            }
-            "device_key_expiry" => {
-                let now = Timestamp::now();
-                let cutoff =
-                    now + SignedDuration::from_hours(24 * a["days"].as_i64().unwrap_or(30));
-                let (mut disabled, mut unknown, mut keys) = (0, 0, vec![]);
-                for d in self.devices(true).await? {
-                    if d["keyExpiryDisabled"] == true {
-                        disabled += 1;
-                        continue;
-                    }
-                    let Some(t) = d["expires"]
-                        .as_str()
-                        .and_then(|s| s.parse::<Timestamp>().ok())
-                    else {
-                        unknown += 1;
-                        continue;
-                    };
-                    if t <= cutoff {
-                        keys.push((
-                            t,
-                            json!({"deviceId":d["id"],"expires":d["expires"],"expired":t<=now}),
-                        ))
-                    }
-                }
-                keys.sort_by_key(|(t, _)| *t);
-                json!({"keys":keys.into_iter().map(|(_,k)|k).collect::<Vec<_>>(),"disabled":disabled,"unknown":unknown})
-            }
+            "diagnose_device" => self.diagnose_device(a).await?,
+            "configuration_history" => self.configuration_history(a).await?,
+            "device_key_expiry" => self.device_key_expiry(a).await?,
             _ => bail!("Unsupported operation"),
         })
+    }
+
+    async fn diagnose_device(&self, a: &V) -> Result<V> {
+        let id = api::segment(a["deviceId"].as_str().context("Missing device")?)?;
+        let mut d = device(&self.get(&format!("device/{id}")).await?)?;
+        let routes = self.get(&format!("device/{id}/routes")).await?;
+        let advertised = self::routes(&routes, "advertisedRoutes")?;
+        let enabled = self::routes(&routes, "enabledRoutes")?;
+        let pending = advertised
+            .iter()
+            .filter(|r| !enabled.contains(r))
+            .collect::<Vec<_>>();
+        d["advertisedRoutes"] = json!(advertised);
+        d["enabledRoutes"] = json!(enabled);
+        let mut findings = vec![];
+        if d["online"] == false {
+            findings.push("Device reports offline")
+        }
+        if d["authorized"] == false {
+            findings.push("Device needs authorization")
+        }
+        if !pending.is_empty() {
+            findings.push("Advertised routes are not enabled")
+        }
+        Ok(json!({"device":d,"pendingRoutes":pending,"findings":findings}))
+    }
+
+    async fn configuration_history(&self, a: &V) -> Result<V> {
+        let start = a["start"].as_str().context("Missing start")?;
+        let end = a["end"].as_str().context("Missing end")?;
+        let duration = end.parse::<Timestamp>()? - start.parse::<Timestamp>()?;
+        ensure!(
+            duration > SignedDuration::ZERO && duration <= SignedDuration::from_hours(24),
+            "Expected a positive interval up to one day"
+        );
+        let query = reqwest::Url::parse_with_params(
+            "https://localhost/",
+            [("start", start), ("end", end)],
+        )?;
+        let response = self
+            .get(&format!(
+                "{}/logging/configuration?{}",
+                self.tail,
+                query.query().unwrap()
+            ))
+            .await?;
+        let logs = response["logs"]
+            .as_array()
+            .context("Invalid audit events")?;
+        let limit = a["limit"].as_u64().unwrap_or(50) as usize;
+        let mut events = logs[logs.len().saturating_sub(limit)..].to_vec();
+        for e in &mut events {
+            e.as_object_mut()
+                .context("Invalid audit event")?
+                .retain(|k, _| matches!(k.as_str(), "action" | "eventTime" | "actor" | "target"));
+            for key in ["actor", "target"] {
+                if let Some(p) = e.get_mut(key).and_then(V::as_object_mut) {
+                    p.retain(|k, _| {
+                        matches!(
+                            k.as_str(),
+                            "id" | "type" | "displayName" | "name" | "property"
+                        )
+                    });
+                }
+            }
+        }
+        Ok(json!({"events":events,"total":logs.len()}))
+    }
+
+    async fn device_key_expiry(&self, a: &V) -> Result<V> {
+        let now = Timestamp::now();
+        let cutoff = now + SignedDuration::from_hours(24 * a["days"].as_i64().unwrap_or(30));
+        let (mut disabled, mut unknown, mut keys) = (0, 0, vec![]);
+        for d in self.devices(true).await? {
+            if d["keyExpiryDisabled"] == true {
+                disabled += 1;
+                continue;
+            }
+            let Some(t) = d["expires"]
+                .as_str()
+                .and_then(|s| s.parse::<Timestamp>().ok())
+            else {
+                unknown += 1;
+                continue;
+            };
+            if t <= cutoff {
+                keys.push((
+                    t,
+                    json!({"deviceId":d["id"],"expires":d["expires"],"expired":t<=now}),
+                ))
+            }
+        }
+        keys.sort_by_key(|(t, _)| *t);
+        Ok(
+            json!({"keys":keys.into_iter().map(|(_,k)|k).collect::<Vec<_>>(),"disabled":disabled,"unknown":unknown}),
+        )
     }
 }
 
