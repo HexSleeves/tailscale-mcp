@@ -1,5 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { serverInfo } from "../../app/server-info.js";
 import { jsonContent, toMcpError } from "../../observability/errors.js";
 import { requireRisk } from "../../security/scopes.js";
 import { operationInput } from "../schemas/operation-input.js";
@@ -248,14 +249,14 @@ export function registerAdminTools(
       title: "Get Server Version Info",
       description: "Compatibility alias for server version details.",
       inputSchema: z.object({}),
-      outputSchema: MessageOutputSchema,
+      outputSchema: MessageOutputSchema.extend({ version: z.string() }),
       annotations: { readOnlyHint: true },
     },
     async (): Promise<CallToolResult> => {
-      const message = "tailscale-mcp-server";
+      const info = { message: serverInfo.name, version: serverInfo.version };
       return {
-        structuredContent: { message },
-        content: jsonContent({ message }),
+        structuredContent: info,
+        content: jsonContent(info),
       };
     },
   );
