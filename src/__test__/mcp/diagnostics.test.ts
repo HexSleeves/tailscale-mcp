@@ -118,7 +118,7 @@ test("read-only diagnostics use documented API routes and keep local peers separ
       (
         await client.callTool({
           name: "validate_policy",
-          arguments: { policy: "bad" },
+          arguments: { policy: "{bad" },
         })
       ).isError,
     ).toBe(true);

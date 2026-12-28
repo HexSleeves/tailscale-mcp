@@ -3,6 +3,9 @@ import type { AppLogger } from "../observability/logger.js";
 import { withHttpTimeout } from "./http-timeout.js";
 import { OAuthTokenProvider } from "./oauth-token-provider.js";
 
+// The audit log endpoint returns the whole window unpaginated.
+const AUDIT_LOG_MAX_BYTES = 16 * 1024 * 1024;
+
 export interface ApiResult<T> {
   success: boolean;
   data?: T;
@@ -79,6 +82,7 @@ export class TailscaleApiClient {
     const query = new URLSearchParams({ start, end });
     return this.request<unknown>(
       `/tailnet/${this.tailnet}/logging/configuration?${query}`,
+      { maxBytes: AUDIT_LOG_MAX_BYTES },
     );
   }
 
@@ -225,6 +229,7 @@ export class TailscaleApiClient {
       body?: BodyInit;
       accept?: string;
       contentType?: string;
+      maxBytes?: number;
     } = {},
   ): Promise<ApiResult<T>> {
     try {
@@ -256,11 +261,14 @@ export class TailscaleApiClient {
           );
 
           const contentType = response.headers.get("content-type") ?? "";
+          const text = options.maxBytes
+            ? await readCapped(response, options.maxBytes)
+            : await response.text();
           const data =
             contentType.includes("application/json") ||
             contentType.includes("+json")
-              ? await response.json()
-              : await response.text();
+              ? JSON.parse(text)
+              : text;
 
           return { response, data };
         },
@@ -291,4 +299,27 @@ export class TailscaleApiClient {
       };
     }
   }
+}
+
+async function readCapped(response: Response, maxBytes: number) {
+  const tooLarge = () =>
+    new Error(`Tailscale API response exceeded ${maxBytes} bytes`);
+  if (Number(response.headers.get("content-length")) > maxBytes) {
+    await response.body?.cancel();
+    throw tooLarge();
+  }
+  const reader = response.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (reader) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }

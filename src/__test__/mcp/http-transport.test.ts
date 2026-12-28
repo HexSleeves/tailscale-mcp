@@ -33,12 +33,21 @@ function send(
   method: string,
   path: string,
   host: string,
+  options: { origin?: string; token?: string; body?: string } = {},
+): Promise<number> {
+  return sendWithHeaders(method, path, host, options).then((r) => r.status);
+}
+
+function sendWithHeaders(
+  method: string,
+  path: string,
+  host: string,
   {
     token,
     body,
     origin,
   }: { origin?: string; token?: string; body?: string } = {},
-): Promise<number> {
+): Promise<{ status: number; headers: Record<string, unknown> }> {
   return new Promise((resolve, reject) => {
     const req = request(
       {
@@ -55,7 +64,7 @@ function send(
       },
       (res) => {
         res.resume();
-        resolve(res.statusCode ?? 0);
+        resolve({ status: res.statusCode ?? 0, headers: res.headers });
       },
     );
     req.on("error", reject);
@@ -130,4 +139,32 @@ test("checks exact browser origins before parsing", async () => {
       await send("GET", "/mcp", "localhost", { origin, token: "secret" }),
     ).toBe(405);
   }
+});
+
+test("answers CORS preflights for allowed origins without a token", async () => {
+  const origin = "https://mcp.example.ts.net";
+  const preflight = await sendWithHeaders("OPTIONS", "/mcp", "localhost", {
+    origin,
+  });
+  expect(preflight.status).toBe(204);
+  expect(preflight.headers["access-control-allow-origin"]).toBe(origin);
+  expect(String(preflight.headers["access-control-allow-headers"])).toContain(
+    "Authorization",
+  );
+  expect(
+    await send("OPTIONS", "/mcp", "localhost", {
+      origin: "https://other.ts.net",
+    }),
+  ).toBe(403);
+  const unauthenticated = await sendWithHeaders("POST", "/mcp", "localhost", {
+    origin,
+    body: "{}",
+  });
+  expect(unauthenticated.status).toBe(401);
+  const authed = await sendWithHeaders("GET", "/mcp", "localhost", {
+    origin,
+    token: "secret",
+  });
+  expect(authed.status).toBe(405);
+  expect(authed.headers["access-control-allow-origin"]).toBe(origin);
 });
