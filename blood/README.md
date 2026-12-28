@@ -29,4 +29,11 @@ Pass settings through the process environment. The executable does not read dote
 - Use `--stdio` (default) or `--http`. HTTP defaults to IPv4 loopback on port 3000. Configure with `--host`, `--port`, `MCP_TRANSPORT`, `MCP_HTTP_BIND_HOST` and `MCP_HTTP_PORT`. Use `--healthcheck` for the local health endpoint.
 - HTTP requires a separate `MCP_HTTP_BEARER_TOKEN` of at least 32 bytes. `MCP_ALLOWED_HOSTS` adds comma-separated hostnames. `MCP_ALLOWED_ORIGINS` allows exact browser origins. The server accepts JSON POSTs at `/mcp` and serves `GET /health` without authentication.
 
-Calls run serially. Cancellation cannot interrupt an active call. The HTTP limit of 120 requests per minute is shared across clients. Schema validation covers the keywords used in the embedded catalog.
+MCP calls run serially on a worker. Cancellation cannot interrupt an active call. Authenticated MCP requests share a limit of 120 per minute. Health checks run independently and do not count toward that limit. Schema validation covers the keywords used in the embedded catalog.
+
+## Tool behavior
+
+- `manage_exit_nodes` approves or revokes routes advertised by a device. The legacy names `advertise` and `stop_advertising` map to `approve` and `revoke`. Omitted routes default to `0.0.0.0/0` and `::/0`. Configure advertisement on the device itself.
+- `manage_file_sharing` returns an unsupported-operation error without calling the settings API. Configure Taildrop in the admin console.
+- `get_network_status` returns CLI text for `format: "summary"` and structured JSON by default. `get_tailnet_info` always returns the full summary.
+- `connect_network` passes explicit boolean values for DNS and route acceptance. Omit either option to use the CLI default.

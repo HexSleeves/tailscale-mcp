@@ -86,7 +86,7 @@ fn method_name(body: str) -> str fails { std.json.Bad } {
     std.json.Cursor.new(body).field("method")?.as_str()?
 }
 
-fn dispatch(mut b: Backend, mut s: mcp.Session, move event: mcp.Event) needs { http.Client, std.sys.Env, std.sys.Process, std.sys.Clock } fails { mcp.Error } {
+fn dispatch(mut b: Backend, mut s: mcp.Session, move event: mcp.Event) needs { http.Client, std.sys.Process, std.sys.Clock } fails { mcp.Error } {
     match move event {
         .CallTool(call) => {
             let result = match try tool(mut b, call.name, call.arguments_raw) {
@@ -121,10 +121,11 @@ fn dispatch(mut b: Backend, mut s: mcp.Session, move event: mcp.Event) needs { h
     }
 }
 
-fn serve() needs { http.Client, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll } fails { Failure, mcp.Error, mcp.stdio.Error, std.json.Bad, std.sys.IoError, http.RouteConflict } {
+fn serve() needs { http.Client, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Failure, mcp.Error, mcp.stdio.Error, std.json.Bad, std.sys.IoError, http.RouteConflict } {
     let mode = env("MCP_TRANSPORT","stdio")
     let host = env("MCP_HTTP_BIND_HOST","127.0.0.1")
     let port = env("MCP_HTTP_PORT","3000")
+    let health = false
     let args = std.os.args()
     let i: u64 = 0
     while i < args.len() {
@@ -138,16 +139,17 @@ fn serve() needs { http.Client, std.sys.Env, std.sys.Process, std.sys.Clock, std
                 if flag=="--port" { port=args[i].clone() } else { host=args[i].clone() }
                 i+=1
             }
-            "--healthcheck" => {
-                let _ = send(http.ClientRequest.get("http://127.0.0.1:$port/health"),3000,"")?
-                return
-            }
+            "--healthcheck" => { health = true }
             "--help" | "-h" => {
                 std.sys.Stdio.eprintln("tailnet [--stdio | --healthcheck | --http --host 127.0.0.1 --port 3000]")
                 return
             }
             _ => fail Failure { message:"Unknown command line option" }
         }
+    }
+    if health {
+        let _ = send(http.ClientRequest.get(health_url(host,port)?),3000,"")?
+        return
     }
     let b = backend()?
     let s = session(catalog())?
@@ -163,13 +165,19 @@ fn serve() needs { http.Client, std.sys.Env, std.sys.Process, std.sys.Clock, std
     let addr = std.sys.Ipv4Addr.parse(host) ?? fail Failure { message:"Expected IPv4 bind address" }
     let shared = std.sync.Shared.new_mutex<State>(State { backend:b, base:s })
     defer std.sync.Shared.release_mutex(move shared)
-    provide { Server(shared) } {
-        http.serve_with(n.to_u16(),http.ServeOptions { addr:addr.bits() },{ _ => .Continue })?
+    let pool = http.WorkerPool.new(http.WorkerConfig { workers:1, offload:http.OffloadOptions { max_in_flight:16 } }) ?? fail Failure { message:"HTTP worker unavailable" }
+    defer pool.release()
+    provide { Worker(shared), http.Ticker.None, http.SseHub.None, http.PipeLane.None, Server, http.Exchange.FromApp, http.WorkerLane.FromPool(pool) } {
+        scope {
+            let worker = fork { pool.run() }
+            defer { pool.close(); std.tasks.Task.join_ok(move worker) }
+            http.serve_exchange(n.to_u16(),http.ServeOptions { addr:addr.bits() })?
+        }
     }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http:true, allow_private_ips:true }) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http:true, allow_private_ips:true }) } {
         try {
             serve()?
             0
@@ -180,4 +188,12 @@ pub fn main() -> u8 {
             _ => { std.sys.Stdio.eprintln("Server initialization or I/O failed"); 1 }
         }
     }
+}
+
+fn health_url(host: str, port: str) -> str fails { Failure } {
+    let n = std.num.parse_u64(port) ?? 0
+    require(n>0 && n<=65535,"Invalid port")?
+    let addr = std.sys.Ipv4Addr.parse(host) ?? fail Failure { message:"Expected IPv4 bind address" }
+    let ip = if addr.bits()==0 { "127.0.0.1" } else { addr.text() }
+    "http://$ip:$n/health"
 }

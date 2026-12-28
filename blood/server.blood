@@ -12,7 +12,7 @@ fn listed(list: str, name: str) -> bool {
     false
 }
 
-fn allowed(host: str) -> bool needs { std.sys.Env } {
+fn allowed(host: str, hosts: str) -> bool {
     if host=="" { return false }
     for i in 0..host.len() {
         let c = host.byte(i)
@@ -20,15 +20,17 @@ fn allowed(host: str) -> bool needs { std.sys.Env } {
     }
     let .Ok(url) = try std.url.parse("http://$host") else { return false }
     let h = url.host
-    h=="localhost" || h=="127.0.0.1" || h=="[::1]" || h.ends_with(".ts.net") || listed(env("MCP_ALLOWED_HOSTS",""),h)
+    h=="localhost" || h=="127.0.0.1" || h=="[::1]" || h.ends_with(".ts.net") || listed(hosts,h)
 }
 
-fn rpc(mut state: State, body: str) -> str needs { http.Client, std.sys.Env, std.sys.Process, std.sys.Clock } fails { mcp.Error } {
+fn rpc(mut state: State, body: str, header: str) -> str needs { http.Client, std.sys.Process, std.sys.Clock } fails { mcp.Error } {
     let current = state.base.clone()
     let method = method_name(body) ?? ""
     let version = protocol(body) ?? ""
     if method!="initialize" && method!="server/discover" && version=="" {
-        let _ = current.feed(r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"http","version":"1"}}}"#)
+        let legacy = if header=="" { "2025-11-25" } else { header.clone() }
+        let init = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"http","version":"1"}}}"#
+        let _ = current.feed(init.replace("2025-11-25",legacy))
         let _ = current.take_outbound()
     }
     if current.feed(body) is .Some(event) { dispatch(mut state.backend,mut current,move event)? }
@@ -55,20 +57,35 @@ fn unique_headers(req: http.Request) -> bool {
     true
 }
 
-fn respond(mut state: State, req: http.Request) -> http.Response needs { http.Client, std.sys.Env, std.sys.Process, std.sys.Clock } {
+fn respond(mut state: State, req: http.Request) -> http.Response needs { http.Client, std.sys.Process, std.sys.Clock } {
+    if !unique_headers(req) { return http.Response.text(400,"Invalid headers") }
+    if !allowed(req.header("host") ?? "",state.backend.hosts) { return http.Response.text(403,"Forbidden") }
+    if req.header("origin") is .Some(origin) {
+        if !(origin.starts_with("https://") || origin.starts_with("http://")) || !listed(state.backend.origins,origin) { return http.Response.text(403,"Forbidden") }
+    }
+    let origin = req.header("origin") ?? ""
+    if req.method()==.Options {
+        if origin=="" || req.header("access-control-request-method") != .Some("POST") { return http.Response.status(403) }
+        return cors(http.Response.no_content(),origin)
+            .with_header("Access-Control-Allow-Methods","POST")
+            .with_header("Access-Control-Allow-Headers","Authorization, Content-Type, MCP-Protocol-Version, Mcp-Method, Mcp-Name")
+    }
+    cors(authenticated(mut state,req),origin)
+}
+
+fn cors(move response: http.Response, origin: str) -> http.Response {
+    if origin=="" { return response }
+    response.with_header("Access-Control-Allow-Origin",origin).with_header("Vary","Origin")
+}
+
+fn authenticated(mut state: State, req: http.Request) -> http.Response needs { http.Client, std.sys.Process, std.sys.Clock } {
+    if !std.crypto.ct_eq(req.bearer() ?? "",state.backend.bearer) { return http.Response.text(401,"Unauthorized") }
+    if http.unmatched_response(req) is .Some(answer) { return answer }
+    if req.method()!=.Post { return http.Response.text(405,"Method not allowed") }
     let now = std.sys.Clock.now()
     if now-state.window >= 60000000000 { state.count=0; state.window=now }
     state.count+=1
     if state.count>120 { return http.Response.text(429,"Rate limited") }
-    if req.route_id==0 { return http.Response.json(200,obj([("status",string("ok"))])) }
-    if !unique_headers(req) { return http.Response.text(400,"Invalid headers") }
-    if !allowed(req.header("host") ?? "") { return http.Response.text(403,"Forbidden") }
-    if req.header("origin") is .Some(origin) {
-        if !(origin.starts_with("https://") || origin.starts_with("http://")) || !listed(env("MCP_ALLOWED_ORIGINS",""),origin) { return http.Response.text(403,"Forbidden") }
-    }
-    if !std.crypto.ct_eq(req.bearer() ?? "",env("MCP_HTTP_BEARER_TOKEN","")) { return http.Response.text(401,"Unauthorized") }
-    if http.unmatched_response(req) is .Some(answer) { return answer }
-    if req.method()!=.Post { return http.Response.text(405,"Method not allowed") }
     let media = (req.header("content-type") ?? "").split(";")
     if media.len()==0 || media[0].trim().lower()!="application/json" { return http.Response.text(415,"Expected JSON") }
     let .Ok(doc) = try req.json<std.json.Value>() else { return http.Response.text(400,"Invalid JSON") }
@@ -79,24 +96,36 @@ fn respond(mut state: State, req: http.Request) -> http.Response needs { http.Cl
     let params = field(doc,"params")
     let name = match method { "tools/call" | "prompts/get" => text(params,"name"), "resources/read" => text(params,"uri"), _ => "" }
     let header = req.header("mcp-protocol-version") ?? ""
-    if (req.header("mcp-method") ?? if modern { "" } else { method.clone() })!=method ||
+    if (header!="" && header!="2025-06-18" && header!="2025-11-25" && header!="2026-07-28") ||
+        (header=="2026-07-28" && !modern) ||
+        (method=="initialize" && header!="" && header!=text(params,"protocolVersion")) ||
+        (req.header("mcp-method") ?? if modern { "" } else { method.clone() })!=method ||
         (req.header("mcp-name") ?? if modern { "" } else { name.clone() })!=name ||
         (version!="" && header!=version && !(method=="server/discover" && header=="")) {
         let err = obj([("code",std.json.Value.from_i64(-32020)),("message",string("MCP header mismatch"))])
         return http.Response.json(400,obj([("jsonrpc",string("2.0")),("id",field(doc,"id")),("error",err)]))
     }
-    let .Ok(reply) = try rpc(mut state,body) else { return http.Response.text(500,"MCP failure") }
+    let .Ok(reply) = try rpc(mut state,body,header) else { return http.Response.text(500,"MCP failure") }
     if reply=="" { return http.Response.text(202,"") }
     http.Response.bytes(200,std.bytes.of_str(reply)).with_content_type("application/json")
 }
 
-layer Server(state: std.sync.Shared<std.sync.Mutex<State>>): http.App needs { http.Client, std.sys.Env, std.sys.Process, std.sys.Clock } {
+layer Server: http.App {
     fn routes(mut routes: http.RouterBuilder) fails { http.RouteConflict } {
         routes.add(.Get,"/health",0)?
-        routes.add(.Post,"/mcp",1)?
-        routes.add(.Get,"/mcp",2)?
+        routes.add_with_plan(.Post,"/mcp",1,.Worker {})?
+        routes.add_with_plan(.Get,"/mcp",2,.Worker {})?
+        routes.add_with_plan(.Options,"/mcp",3,.Worker {})?
     }
     fn handle(mut req: http.Request) -> http.Response {
-        std.sync.Shared.with_mutex(state,{ mut st => respond(mut st,req) })
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        if req.route_id==0 { return http.Response.json(200,obj([("status",string("ok"))])) }
+        http.Response.status(503)
+    }
+}
+
+layer Worker(state: std.sync.Shared<std.sync.Mutex<State>>): http.WorkerHandler needs { http.Client, std.sys.Process, std.sys.Clock } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+            .Reply(std.sync.Shared.with_mutex(state,{ mut st => respond(mut st,req) }))
     }
 }
