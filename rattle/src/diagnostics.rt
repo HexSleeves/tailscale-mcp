@@ -44,7 +44,8 @@ fn passed(value: &Json) -> bool {
             if tests.is_empty() {
                 message.is_empty()
             } else {
-                tests.iter().all(no_errors)
+                (message.is_empty() || message.eq_ignore_ascii_case("warnings"))
+                    && tests.iter().all(no_errors)
             }
         }
         _ => false,

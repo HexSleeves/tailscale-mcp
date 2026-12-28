@@ -52,7 +52,14 @@ impl Server {
     fn request(&self, method: u8, path: &str, media: &str, body: &str) -> Res<String> {
         let url = format!("{}/api/v2/{}", self.cfg.base, path);
         let auth = self.authorization()?;
-        native::fetch(&url, method, &auth, media, body, self.cfg.timeout)
+        let result = native::fetch(&url, method, &auth, media, body, self.cfg.timeout);
+        if matches!(result, Err(native::UNAUTHORIZED)) && !self.cfg.oauth.is_empty() {
+            let mut cache = self.token.lock();
+            if cache.as_ref().is_some_and(|token| token.header == auth) {
+                *cache = None;
+            }
+        }
+        result
     }
 
     pub fn get(&self, path: &str) -> Res<Json> {

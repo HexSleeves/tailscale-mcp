@@ -20,6 +20,7 @@ pub const POST: u8 = 1;
 pub const DELETE: u8 = 2;
 pub const JSON: &str = "Content-Type: application/json";
 pub const HUJSON: &str = "Content-Type: application/hujson";
+pub const UNAUTHORIZED: &str = "Tailscale API rejected credentials (HTTP 401)";
 
 fn output(len: i64, cli: bool) -> Res<String> {
     match len {
@@ -32,7 +33,7 @@ fn output(len: i64, cli: bool) -> Res<String> {
         }
         -3 => return Err("Response exceeded the 16 MiB limit"),
         -4 => return Err("CLI unavailable"),
-        -401 => return Err("Tailscale API rejected credentials (HTTP 401)"),
+        -401 => return Err(UNAUTHORIZED),
         -403 => return Err("Tailscale API denied permission (HTTP 403)"),
         -404 => return Err("Tailscale resource not found (HTTP 404)"),
         -429 => return Err("Tailscale API rate limit reached (HTTP 429)"),

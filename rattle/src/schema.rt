@@ -111,8 +111,9 @@ pub fn arguments(schema: &Json, raw: &Json) -> Res<Json> {
         return Err("Expected an arguments object");
     }
     let mut args = obj([]);
-    for (key, rule) in schema.field("properties").fields() {
-        let Some(value) = raw.get(key).or_else(|| rule.get("default")) else {
+    // Apply defaults in handlers so omitted CLI flags stay distinct from explicit false.
+    for (key, _) in schema.field("properties").fields() {
+        let Some(value) = raw.get(key) else {
             continue;
         };
         let normalized = match key.as_str() {

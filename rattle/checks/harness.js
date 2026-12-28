@@ -65,6 +65,7 @@ export function cli(t, script) {
   const dir = mkdtempSync(join(tmpdir(), "mcp-cli-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "tailscale");
+  writeFileSync(`${path}.args`, "");
   writeFileSync(
     path,
     `#!/bin/sh\nset -eu\nprintf "%s\\n" "$@" >> "$0.args"\n${script}`,
@@ -72,7 +73,7 @@ export function cli(t, script) {
   );
   return {
     env: { TAILSCALE_CLI_PATH: path },
-    args: () => readFileSync(`${path}.args`, "utf8").trimEnd().split("\n"),
+    args: () => readFileSync(`${path}.args`, "utf8").split("\n").slice(0, -1),
   };
 }
 
@@ -117,12 +118,14 @@ export async function httpServer(t, env = {}) {
   });
   const exited = once(child, "exit");
   t.after(async () => {
-    child.kill();
+    child.kill("SIGKILL");
     await exited;
   });
   for (let i = 0; i < 100; i++) {
     if (child.exitCode !== null) break;
-    const res = await fetch(health).catch(() => null);
+    const res = await fetch(health, { signal: AbortSignal.timeout(500) }).catch(
+      () => null,
+    );
     if (res?.ok) {
       assert.deepEqual(await res.json(), { status: "ok" });
       return { url, health, port };

@@ -10,7 +10,7 @@ fn first<'a>(raw: &'a Json, names: &[&str]) -> Option<&'a str> {
     None
 }
 
-fn id(raw: &Json) -> Res<&str> {
+pub fn id(raw: &Json) -> Res<&str> {
     first(raw, &["id", "ID", "name", "HostName"])
         .filter(|s| !s.trim().is_empty())
         .ok_or("Missing device identifier")

@@ -47,8 +47,10 @@ impl Server {
             ("acceptRoutes", "--accept-routes"),
             ("acceptDNS", "--accept-dns"),
         ] {
-            if matches!(input.field(key), Json::Bool(true)) {
-                args.push(flag.to_owned());
+            match input.field(key) {
+                Json::Bool(true) => args.push(flag.to_owned()),
+                Json::Bool(false) => args.push(format!("{}=false", flag)),
+                _ => {}
             }
         }
         let hostname = input.string("hostname");
@@ -73,7 +75,7 @@ impl Server {
             }
             routes.push(s);
         }
-        if !routes.is_empty() {
+        if input.get("advertiseRoutes").is_some() {
             args.push(format!("--advertise-routes={}", routes.join(",")));
         }
         let key = input.string("authKey");

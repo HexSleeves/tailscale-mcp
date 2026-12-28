@@ -36,7 +36,11 @@ function rpc(url, name, args, id = 1) {
 }
 
 async function raw(port, lines) {
-  const socket = connect(port, "127.0.0.1");
+  const socket = connect({
+    port,
+    host: "127.0.0.1",
+    signal: AbortSignal.timeout(5000),
+  });
   await once(socket, "connect");
   socket.write(`${lines.join("\r\n")}\r\n\r\n`);
   let data = "";

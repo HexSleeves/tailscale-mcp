@@ -136,7 +136,7 @@ int64_t fetch_bytes(const char *url, size_t url_len, uint8_t method, const char 
         result = error;
     else if (code == CURLE_OK &&
              curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) == CURLE_OK && status >= 100)
-        result = status >= 200 && status < 300 ? (int64_t)output.size : -status;
+        result = status >= 200 && status < 300 && status != 206 ? (int64_t)output.size : -status;
 done:
     curl_easy_cleanup(curl);
     curl_slist_free_all(headers);

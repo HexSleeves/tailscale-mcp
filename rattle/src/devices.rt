@@ -106,14 +106,19 @@ impl Server {
     pub fn tags(&self, args: &Json, preview: bool) -> Res<Json> {
         let path = format!("device/{}", segment(args.string("deviceId"))?);
         let device = self.get(&path)?;
-        if !matches!(device, Json::Object(_)) {
-            return Err("Invalid device response");
-        }
-        let current = match device.get("tags").or_else(|| device.get("Tags")) {
-            None | Some(Json::Null) => Vec::new(),
-            Some(tags) => values(tags)?,
-        };
+        inventory::id(&device)?;
         let op = args.string("operation");
+        let tags = match device.field("tags") {
+            Json::Null => device.field("Tags"),
+            tags => tags,
+        };
+        let current = match tags {
+            Json::Null if matches!(op, "add_tags" | "remove_tags") => {
+                return Err("Missing current device tags");
+            }
+            Json::Null => Vec::new(),
+            tags => values(tags)?,
+        };
         if op == "get_tags" {
             return Ok(obj([("data", obj([("tags", strings(&current))]))]));
         }

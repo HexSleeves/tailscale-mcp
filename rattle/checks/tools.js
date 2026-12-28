@@ -223,49 +223,84 @@ test("configuration history keeps nanosecond precision and excludes raw before/a
 });
 
 test("policy validation sends HuJSON unchanged, handles test failures, and never stores a proposal", async (t) => {
-  const mock = await api(t, () => ({ data: [{ errors: ["denied"] }] }));
+  const verdicts = [
+    { data: [{ errors: ["denied"] }] },
+    { message: "test(s) failed", data: [{}] },
+    { message: "warnings", data: [{ warnings: ["unused tag"] }] },
+  ];
+  const mock = await api(t, () => verdicts.shift());
   const client = await stdio(t, mock.env);
-  assert.equal(
-    (await call(client, "validate_policy", { policy })).valid,
-    false,
-  );
+  for (const valid of [false, false, true]) {
+    assert.equal(
+      (await call(client, "validate_policy", { policy })).valid,
+      valid,
+    );
+  }
   await denied(
     client,
     "validate_policy",
     { policy: "/* tests */ []" },
     /object/,
   );
-  assert.equal(mock.requests.length, 1);
-  const [req] = mock.requests;
-  assert.equal(req.path, "/api/v2/tailnet/-/acl/validate");
-  assert.equal(req.headers["content-type"], "application/hujson");
-  assert.equal(req.body, policy);
+  assert.equal(mock.requests.length, 3);
+  for (const req of mock.requests) {
+    assert.equal(req.path, "/api/v2/tailnet/-/acl/validate");
+    assert.equal(req.headers["content-type"], "application/hujson");
+    assert.equal(req.body, policy);
+  }
 });
 
 test("risk gates and missing operation fields stop requests before API and CLI access", async (t) => {
   const mock = await api(t, () => ({}));
-  const readOnly = await stdio(t, mock.env);
-  const writer = await stdio(t, { ...mock.env, ...write });
-  const owner = await stdio(t, { ...mock.env, ...admin });
-  await denied(
-    readOnly,
-    "device_action",
-    { deviceId: "z", action: "authorize" },
-    /write risk/,
-  );
-  await denied(
-    writer,
-    "device_action",
-    { deviceId: "z", action: "deauthorize" },
-    /admin risk/,
-  );
-  await denied(
-    writer,
-    "manage_keys",
-    { operation: "create", keyConfig: {} },
-    /admin risk/,
-  );
-  await denied(writer, "disconnect_network", {}, /admin risk/);
+  const fake = cli(t, "exit 1");
+  const env = { ...mock.env, ...fake.env };
+  const readOnly = await stdio(t, env);
+  const writer = await stdio(t, { ...env, ...write });
+  const owner = await stdio(t, { ...env, ...admin });
+  const deviceId = "z";
+  const routes = ["::/0"];
+  for (const [name, args] of [
+    ["device_action", { deviceId, action: "authorize" }],
+    ["device_action", { deviceId, action: "expire-key" }],
+    ["manage_routes", { deviceId, action: "enable", routes }],
+    ["manage_routes", { deviceId, action: "disable", routes }],
+    ["manage_acl", { operation: "update", aclConfig: {} }],
+    ["manage_acl", { operation: "validate", aclConfig: {} }],
+    ["manage_policy_file", { operation: "update", policy }],
+    ["manage_dns", { operation: "set_preferences", magicDNS: false }],
+    ["manage_dns", { operation: "set_nameservers", nameservers: [] }],
+    ["manage_dns", { operation: "set_searchpaths", searchPaths: [] }],
+    ["manage_file_sharing", { operation: "enable" }],
+    ["manage_file_sharing", { operation: "disable" }],
+    ["manage_webhooks", { operation: "create", config: {} }],
+    ["manage_webhooks", { operation: "delete", webhookId: "a" }],
+    ["manage_webhooks", { operation: "test", webhookId: "a" }],
+    [
+      "manage_device_tags",
+      { operation: "add_tags", deviceId, tags: ["tag:x"] },
+    ],
+    [
+      "manage_device_tags",
+      { operation: "remove_tags", deviceId, tags: ["tag:x"] },
+    ],
+    ["manage_device_tags", { operation: "set_tags", deviceId, tags: [] }],
+  ]) {
+    await denied(readOnly, name, args, /write risk/);
+  }
+  for (const [name, args] of [
+    ["device_action", { deviceId, action: "deauthorize" }],
+    ["device_action", { deviceId, action: "delete" }],
+    ["manage_keys", { operation: "create", keyConfig: {} }],
+    ["manage_keys", { operation: "delete", keyId: "a" }],
+    ["manage_exit_nodes", { operation: "set", deviceId }],
+    ["manage_exit_nodes", { operation: "clear" }],
+    ["manage_exit_nodes", { operation: "advertise", deviceId, routes }],
+    ["manage_exit_nodes", { operation: "stop_advertising", deviceId, routes }],
+    ["connect_network", {}],
+    ["disconnect_network", {}],
+  ]) {
+    await denied(writer, name, args, /admin risk/);
+  }
   for (const [name, operation] of [
     ["manage_acl", "update"],
     ["manage_policy_file", "update"],
@@ -299,6 +334,7 @@ test("risk gates and missing operation fields stop requests before API and CLI a
     /Invalid login server/,
   );
   assert.equal(mock.requests.length, 0);
+  assert.deepEqual(fake.args(), []);
 });
 
 test("writes preserve false and empty arrays and escape each path segment", async (t) => {
@@ -376,6 +412,61 @@ test("route and tag merges keep existing entries and reject malformed upstream a
       ["/api/v2/device/z/tags", { tags: ["tag:gateway", "tag:blue"] }],
     ],
   );
+});
+
+test("tag merges require a device and a complete tag list, including the Tags alias", async (t) => {
+  const mock = await api(t, ({ path }) => {
+    if (path.endsWith("/missing")) return {};
+    if (path.endsWith("/unknown")) return { id: "unknown" };
+    if (path.endsWith("/null")) return { id: "null", tags: null };
+    return { id: "z", tags: null, Tags: ["tag:existing"] };
+  });
+  const client = await stdio(t, { ...mock.env, ...write });
+  const tags = ["tag:blue"];
+  for (const operation of ["add_tags", "remove_tags"]) {
+    for (const deviceId of ["missing", "unknown", "null"]) {
+      await denied(
+        client,
+        "manage_device_tags",
+        { operation, deviceId, tags },
+        /Missing/,
+      );
+    }
+  }
+  assert.deepEqual(
+    (await call(client, "preview_device_tags", { deviceId: "z", tags }))
+      .current,
+    ["tag:existing"],
+  );
+  await call(client, "manage_device_tags", {
+    operation: "add_tags",
+    deviceId: "z",
+    tags,
+  });
+  assert.deepEqual(
+    mock.requests
+      .filter((r) => r.method !== "GET")
+      .map((r) => [r.path, JSON.parse(r.body)]),
+    [["/api/v2/device/z/tags", { tags: ["tag:existing", "tag:blue"] }]],
+  );
+});
+
+test("connect distinguishes omitted flags from explicit false and empty routes", async (t) => {
+  const fake = cli(t, "exit 0");
+  const client = await stdio(t, { ...fake.env, ...admin });
+  await call(client, "connect_network");
+  await call(client, "connect_network", {
+    acceptRoutes: false,
+    acceptDNS: false,
+    advertiseRoutes: [],
+  });
+  assert.deepEqual(fake.args(), [
+    "up",
+    "up",
+    "--accept-routes=false",
+    "--accept-dns=false",
+    "--advertise-routes=",
+  ]);
 });
 
 test("the CLI receives separate arguments and reads the auth key from stdin", async (t) => {

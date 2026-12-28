@@ -135,20 +135,70 @@ test("upstream redirects do not forward a bearer and a failed fetch cannot poiso
   assert.equal(mock.requests.length, 2);
 });
 
+test("a 401 evicts the rejected OAuth token without replaying a write", async (t) => {
+  let exchanges = 0;
+  const mock = await api(t, ({ path, method }) => {
+    if (path.endsWith("/oauth/token"))
+      return { access_token: `token-${++exchanges}`, expires_in: 3600 };
+    if (method === "POST") return new Response(null, { status: 401 });
+    return { devices: [] };
+  });
+  const client = await stdio(t, {
+    ...mock.env,
+    TAILSCALE_OAUTH_CLIENT_ID: "client",
+    TAILSCALE_OAUTH_CLIENT_SECRET: "fixture",
+    TAILSCALE_ALLOWED_TOOL_RISK: "write",
+  });
+  await denied(
+    client,
+    "device_action",
+    { deviceId: "z", action: "authorize" },
+    /401/,
+  );
+  await call(client, "list_devices");
+  assert.deepEqual(
+    mock.requests.map((r) => [r.method, r.headers.authorization]),
+    [
+      ["POST", undefined],
+      ["POST", "Bearer token-1"],
+      ["POST", undefined],
+      ["GET", "Bearer token-2"],
+    ],
+  );
+});
+
+test("a partial response cannot supply a complete inventory or policy", async (t) => {
+  const mock = await api(
+    t,
+    () => new Response('{"devices":[]}', { status: 206 }),
+  );
+  const client = await stdio(t, mock.env);
+  await denied(client, "list_devices", {}, /request failed/);
+  await denied(client, "manage_acl", { operation: "get" }, /request failed/);
+});
+
 test("the API and the CLI have independent deadlines, including subprocesses holding pipes", async (t) => {
   const mock = await api(t, async () => {
     await sleep(250);
     return { devices: [] };
   });
-  const fake = cli(t, "sleep 1 &\nexit 0\n");
-  const client = await stdio(t, {
+  const fake = cli(t, "sleep 0.25 &\necho fixture\n");
+  const shortHttp = await stdio(t, {
     ...mock.env,
     ...fake.env,
     TAILSCALE_HTTP_TIMEOUT_MS: "50",
+    TAILSCALE_CLI_TIMEOUT_MS: "3000",
+  });
+  const shortCli = await stdio(t, {
+    ...mock.env,
+    ...fake.env,
+    TAILSCALE_HTTP_TIMEOUT_MS: "3000",
     TAILSCALE_CLI_TIMEOUT_MS: "50",
   });
-  await denied(client, "list_devices", {}, /HTTP request timed out/);
-  await denied(client, "get_version", {}, /CLI timed out/);
+  await denied(shortHttp, "list_devices", {}, /HTTP request timed out/);
+  assert.equal((await call(shortHttp, "get_version")).message, "fixture");
+  await denied(shortCli, "get_version", {}, /CLI timed out/);
+  assert.equal((await call(shortCli, "list_devices")).total, 0);
 });
 
 test("the CLI output budget includes stderr and nonzero exits never expose its contents", async (t) => {
