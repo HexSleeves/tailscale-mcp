@@ -46,7 +46,7 @@ fn valid(schema: std.json.Value, v: std.json.Value) -> bool {
                 let b = s.byte(i)
                 if !std.text.is_ascii_alnum(b) && b != '-' { return false }
             }
-        } else if pattern != "" && (try std.time.parse_rfc3339(s)) is .Err(_) { return false }
+        } else if pattern != "" && (s.len()<11 || s.byte(10)!='T' || s.ends_with("z") || (try std.time.parse_rfc3339(s)) is .Err(_)) { return false }
     }
     if kind == "integer" {
         let .Some(n) = v.as_u64() else { return false }

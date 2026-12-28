@@ -181,6 +181,7 @@ fn serve() needs { std.tasks.Tasks, http.Client, std.sys.Env, std.sys.Process, s
     let n = std.num.parse_u64(port) ?? 0
     require(n>0 && n<=65535,"Invalid port")?
     let addr = std.sys.Ipv4Addr.parse(host) ?? fail Failure { message:"Expected IPv4 bind address" }
+    require(addr.text().starts_with("127."),"HTTP requires IPv4 loopback. Use a TLS proxy for remote access.")?
     let workers: u64 = if b.risk==0 { 8 } else { 1 }
     let listener = http.listen_on(addr.bits(),n.to_u16())?
     defer { let _ = try std.sys.Net.close(move listener) }

@@ -84,14 +84,30 @@ fn no_errors(v: std.json.Value) -> bool {
     true
 }
 
+fn proposal(policy: str) -> bool {
+    let rest = policy.trim()
+    while !rest.starts_with("{") {
+        if rest.starts_with("//") {
+            let line = rest.split_once("\n") ?? return false
+            rest = line.after.trim()
+        } else if (try rest.strip_prefix("/*")) is .Ok(comment) {
+            let block = comment.split_once("*/") ?? return false
+            rest = block.after.trim()
+        } else { return false }
+    }
+    true
+}
+
 fn policy_valid(v: std.json.Value) -> bool {
     if !no_errors(v) { return false }
-    if (try v.get("message")) is .Ok(msg) && msg!=string("") { return false }
+    if (try v.get("valid")) is .Ok(verdict) && verdict!=.Bool(true) { return false }
+    if (try v.get("message")) is .Ok(msg) && !msg.is_str() { return false }
     if (try v.get("data")) is .Ok(items) {
         if !items.is_array() { return false }
         for item in values(items) { if !no_errors(item) { return false } }
+        if items.len()>0 { return true }
     }
-    true
+    text(v,"message")==""
 }
 
 fn changed(current: Vec<std.json.Value>, proposed: Vec<std.json.Value>, add: bool) -> Vec<std.json.Value> {
@@ -220,6 +236,9 @@ fn run(mut b: Backend, name: str, a: std.json.Value) -> std.json.Value needs { h
             if name!="validate_policy" && op=="update" {
                 let _ = api(mut b,.Post,path,string(policy))?
                 return data(message("Policy updated"))
+            }
+            if name=="validate_policy" {
+                require(proposal(policy),"Expected a HuJSON policy object")?
             }
             let result = api(mut b,.Post,"$path/validate",string(policy))?
             let details = if result.is_null() { obj([]) } else { result }

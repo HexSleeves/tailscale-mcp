@@ -126,3 +126,45 @@ test "exit route approvals require a device but allow omitted routes" {
         }
     }
 }
+
+test "audit timestamps require uppercase separators" {
+    let schema = parse(r#"{"type":"string","pattern":"RFC3339"}"#)?
+    assert valid(schema,string("2026-12-01T00:00:00Z"))
+    assert !valid(schema,string("2026-12-01t00:00:00Z"))
+    assert !valid(schema,string("2026-12-01T00:00:00z"))
+}
+
+test "proposal validation rejects stored-policy test arrays after HuJSON comments" {
+    assert proposal("/* proposal */ // next\n {}")
+    for raw in ["[]","// tests\n[{}]","/* tests */ []","/* unfinished {}","// {}","true",""] {
+        assert !proposal(raw)
+    }
+}
+
+test "policy validation distinguishes warnings from failed tests and explicit failures" {
+    assert policy_valid(obj([]))
+    assert policy_valid(parse(r#"{"message":"warnings","data":[{"warnings":["unused tag"]}]}"#)?)
+    for raw in [
+        r#"{"valid":false}"#,
+        r#"{"valid":false,"data":[{}]}"#,
+        r#"{"valid":"true"}"#,
+        r#"{"errors":["bad"]}"#,
+        r#"{"message":"failed","data":[]}"#,
+        r#"{"data":[{},{"errors":["bad"]}]}"#
+    ] { assert !policy_valid(parse(raw)?) }
+}
+
+test "summary reports missing fields separately from a failed settings request" {
+    let partial = summary_fields(parse(r#"{"name":"t","organization":7,"dns":null,"fileSharing":false,"networkLockEnabled":false}"#)?,[])
+    let registry = std.json.decode<Registry>(catalog())?
+    for spec in registry.tools.tools {
+        if spec.name=="get_tailnet_info" { assert valid(spec.output_schema,obj([("tailnet",partial.clone())])) }
+    }
+    assert field(partial,"complete")==.Bool(false)
+    assert field(partial,"fileSharing")==.Bool(false)
+    assert field(partial,"unavailable")==array([string("organization"),string("dns"),string("magicDNS")])
+    assert field(summary_fields(.Null,[]),"unavailable")==array([string("settings")])
+    let full = summary_fields(parse(r#"{"name":"t","organization":"o","dns":{},"magicDNSEnabled":true,"fileSharing":false,"networkLockEnabled":false}"#)?,[])
+    assert field(full,"complete")==.Bool(true)
+    assert field(full,"unavailable")==array([])
+}

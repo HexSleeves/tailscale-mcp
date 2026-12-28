@@ -750,7 +750,7 @@ fn catalog() -> str {
                   "type": "array",
                   "items": {
                     "type": "string",
-                    "const": "settings"
+                    "enum": ["settings", "name", "organization", "dns", "magicDNS", "fileSharing", "networkLockEnabled"]
                   }
                 },
                 "name": {

@@ -110,17 +110,26 @@ fn page(list: std.json.Value, a: std.json.Value) -> std.json.Value fails { Failu
 fn summary(mut b: Backend) -> std.json.Value needs { http.Client, std.sys.Clock } fails { Failure } {
     let path = "${b.tail}/settings"
     let settings = get(mut b,path) ?? std.json.Value.Null
-    let complete = settings.is_object()
+    summary_fields(settings,devices(mut b,true)?)
+}
+
+fn summary_fields(settings: std.json.Value, move rows: Vec<std.json.Value>) -> std.json.Value {
+    let missing = Vec.new<std.json.Value>()
     let out = std.json.object()
     out.push("source",string("rest"))
-    out.push("complete",.Bool(complete))
-    out.push("unavailable",if complete { array([]) } else { array([string("settings")]) })
-    out.push("devices",array(devices(mut b,true)?))
-    for k in ["name","organization","dns","fileSharing","networkLockEnabled","magicDNSEnabled"] {
-        let x = field(settings,k)
-        let ok = match k { "name" | "organization" => x.is_str(), "dns" => !x.is_null(), _ => x.is_bool() }
-        if ok { out.push(if k=="magicDNSEnabled" { "magicDNS" } else { k },x) }
+    out.push("devices",array(move rows))
+    if !settings.is_object() {
+        missing.push(string("settings"))
+    } else {
+        for k in ["name","organization","dns","magicDNSEnabled","fileSharing","networkLockEnabled"] {
+            let key = if k=="magicDNSEnabled" { "magicDNS" } else { k }
+            let x = field(settings,k)
+            let ok = match k { "name" | "organization" => x.is_str(), "dns" => !x.is_null(), _ => x.is_bool() }
+            if ok { out.push(key,x) } else { missing.push(string(key)) }
+        }
     }
+    out.push("complete",.Bool(missing.len()==0))
+    out.push("unavailable",array(move missing))
     out.finish()
 }
 
