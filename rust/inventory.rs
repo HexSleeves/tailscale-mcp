@@ -159,28 +159,39 @@ impl Backend {
         let path = format!("{}/settings", self.tail);
         let (settings, devices) = tokio::join!(self.get(&path), self.devices(false));
         let settings = settings.unwrap_or_default();
-        let complete = settings.is_object();
-        let mut out = json!({"source":"rest","complete":complete,"devices":devices?,"unavailable":if complete{vec![]}else{vec!["settings"]}});
-        for k in [
-            "name",
-            "organization",
-            "dns",
-            "fileSharing",
-            "networkLockEnabled",
-            "magicDNSEnabled",
-        ] {
-            if let Some(v) = settings.get(k).filter(|x| match k {
-                "name" | "organization" => x.is_string(),
-                "dns" => !x.is_null(),
-                _ => x.is_boolean(),
-            }) {
-                out[if k == "magicDNSEnabled" {
-                    "magicDNS"
+        let mut out = json!({"source":"rest","devices":devices?});
+        let mut unavailable = Vec::new();
+        if settings.is_object() {
+            for key in [
+                "name",
+                "organization",
+                "dns",
+                "magicDNS",
+                "fileSharing",
+                "networkLockEnabled",
+            ] {
+                let field = if key == "magicDNS" {
+                    "magicDNSEnabled"
                 } else {
-                    k
-                }] = v.clone()
+                    key
+                };
+                let value = &settings[field];
+                let usable = match key {
+                    "name" | "organization" => value.is_string(),
+                    "dns" => !value.is_null(),
+                    _ => value.is_boolean(),
+                };
+                if usable {
+                    out[key] = value.clone();
+                } else {
+                    unavailable.push(key);
+                }
             }
+        } else {
+            unavailable.push("settings");
         }
+        out["complete"] = json!(unavailable.is_empty());
+        out["unavailable"] = json!(unavailable);
         Ok(out)
     }
     pub async fn resource(&self, uri: &str) -> Result<V> {

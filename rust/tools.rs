@@ -18,6 +18,7 @@ fn policy_valid(details: &V) -> bool {
                 .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
     };
     no_errors(details)
+        && details.get("valid").is_none_or(|v| v == true)
         && details
             .get("message")
             .is_none_or(|v| v.as_str() == Some(""))
@@ -123,6 +124,7 @@ impl Backend {
             }
             "manage_routes" | "manage_exit_nodes" => {
                 let path = format!("{}/routes", dev()?);
+                let _write = self.lock_device(field("deviceId")).await;
                 let current = self.get(&path).await?;
                 let mut routes = inventory::routes(&current, "enabledRoutes")?.to_vec();
                 let enable = action == "enable" || op == "advertise";
@@ -237,6 +239,11 @@ impl Backend {
             }
             "manage_device_tags" | "preview_device_tags" => {
                 let path = dev()?;
+                let _write = if name == "manage_device_tags" && op != "get_tags" {
+                    Some(self.lock_device(field("deviceId")).await)
+                } else {
+                    None
+                };
                 let current = inventory::strings(&self.get(&path).await?, "tags", "Tags");
                 if op == "get_tags" {
                     json!({"tags":current})
@@ -295,9 +302,7 @@ impl Backend {
                     ("acceptRoutes", "accept-routes"),
                     ("acceptDNS", "accept-dns"),
                 ] {
-                    if a[key] == true {
-                        args.push(format!("--{flag}"))
-                    }
+                    args.push(format!("--{flag}={}", a[key].as_bool().unwrap_or(false)));
                 }
                 for (key, flag) in [
                     ("loginServer", "login-server"),

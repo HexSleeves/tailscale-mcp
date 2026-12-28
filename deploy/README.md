@@ -25,6 +25,8 @@ Set these values in `deploy/.env`:
 - `MCP_HTTP_BEARER_TOKEN`: random token of at least 32 characters.
 - Tailscale API credentials: either OAuth client credentials or an API key.
 
+For browser clients, set `MCP_ALLOWED_ORIGINS` in `deploy/.env` to the exact client origins, separated by commas. Include the scheme and omit the trailing slash. The bearer token is still required.
+
 The default app posture remains read-only. Raise
 `TAILSCALE_ALLOWED_TOOL_RISK=write` or `admin` only for deployments that need
 mutating tools.

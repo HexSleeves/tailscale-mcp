@@ -5,6 +5,10 @@ import { DeviceSummarySchema, normalizeDevice } from "../schemas/tailscale.js";
 import type { ServerWithTools, ToolContext } from "./types.js";
 
 const count = z.int().nonnegative();
+const routeList = z
+  .array(z.string())
+  .nullish()
+  .transform((routes) => routes ?? []);
 const id = z.string().trim().min(1);
 const party = z.object({
   id: z.string().optional(),
@@ -103,8 +107,8 @@ export function registerDiagnostics(
         throw new Error(routes.error ?? "Route lookup failed");
       const { advertisedRoutes, enabledRoutes } = z
         .object({
-          advertisedRoutes: z.array(z.string()),
-          enabledRoutes: z.array(z.string()),
+          advertisedRoutes: routeList,
+          enabledRoutes: routeList,
         })
         .parse(routes.data);
       const pendingRoutes = advertisedRoutes.filter(

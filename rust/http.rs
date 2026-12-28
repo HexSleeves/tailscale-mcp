@@ -4,7 +4,7 @@ use axum::{
     extract::{ConnectInfo, Request},
     http::StatusCode,
     middleware::{self, Next},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::get,
 };
 use rmcp::transport::streamable_http_server::{
@@ -45,6 +45,39 @@ fn hostname(value: &str) -> Option<String> {
     }
     Some(host.to_ascii_lowercase())
 }
+fn probe_address(addr: SocketAddr) -> SocketAddr {
+    match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => {
+            (std::net::Ipv4Addr::LOCALHOST, addr.port()).into()
+        }
+        IpAddr::V6(ip) if ip.is_unspecified() => {
+            (std::net::Ipv6Addr::LOCALHOST, addr.port()).into()
+        }
+        _ => addr,
+    }
+}
+
+pub async fn probe(host: &str, port: u16) -> Result<()> {
+    let target = tokio::net::lookup_host((host, port))
+        .await?
+        .next()
+        .context("No health probe address")?;
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(3))
+        .build()?
+        .get(format!("http://{}/health", probe_address(target)))
+        .send()
+        .await?;
+    ensure!(
+        response.status().is_success(),
+        "Health check failed with {}",
+        response.status()
+    );
+    Ok(())
+}
+
 pub async fn serve(server: Server, host: String, port: u16) -> Result<()> {
     let token = setting("MCP_HTTP_BEARER_TOKEN", "");
     ensure!(token.len() >= 32, "HTTP bearer requires 32 characters");
@@ -72,6 +105,9 @@ pub async fn serve(server: Server, host: String, port: u16) -> Result<()> {
                 buckets.clone(),
             );
             async move {
+                if req.uri().path() == "/health" {
+                    return Ok(next.run(req).await);
+                }
                 {
                     let mut map = buckets.lock().unwrap();
                     map.retain(|_, (start, _)| start.elapsed() < Duration::from_secs(60));
@@ -81,42 +117,62 @@ pub async fn serve(server: Server, host: String, port: u16) -> Result<()> {
                         return Err(StatusCode::TOO_MANY_REQUESTS);
                     }
                 }
-                if req.uri().path() != "/health" {
-                    let h = req.headers();
-                    let name = h
-                        .get("host")
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(hostname)
-                        .ok_or(StatusCode::FORBIDDEN)?;
 
-                    if !matches!(name.as_str(), "localhost" | "127.0.0.1" | "::1")
-                        && !name.ends_with(".ts.net")
-                        && !hosts.contains(&name)
+                let h = req.headers();
+                let name = h
+                    .get("host")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(hostname)
+                    .ok_or(StatusCode::FORBIDDEN)?;
+
+                if !matches!(name.as_str(), "localhost" | "127.0.0.1" | "::1")
+                    && !name.ends_with(".ts.net")
+                    && !hosts.contains(&name)
+                {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                let mut values = h.get_all("origin").iter();
+                let origin = values.next().cloned();
+                if values.next().is_some() {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                if let Some(origin) = &origin {
+                    let o = origin.to_str().map_err(|_| StatusCode::FORBIDDEN)?;
+                    if !origins.split(',').any(|s| s.trim() == o)
+                        || !reqwest::Url::parse(o).is_ok_and(|u| {
+                            matches!(u.scheme(), "http" | "https")
+                                && u.origin().ascii_serialization() == o
+                        })
                     {
                         return Err(StatusCode::FORBIDDEN);
                     }
-                    for origin in h.get_all("origin") {
-                        let o = origin.to_str().map_err(|_| StatusCode::FORBIDDEN)?;
-                        if !origins.split(',').any(|s| s.trim() == o)
-                            || !reqwest::Url::parse(o).is_ok_and(|u| {
-                                matches!(u.scheme(), "http" | "https")
-                                    && u.origin().ascii_serialization() == o
-                            })
-                        {
-                            return Err(StatusCode::FORBIDDEN);
-                        }
-                    }
-                    if !h
-                        .get("authorization")
-                        .is_some_and(|s| bool::from(s.as_bytes().ct_eq(expected.as_bytes())))
-                    {
-                        return Err(StatusCode::UNAUTHORIZED);
-                    }
-                    if req.method() != "POST" {
-                        return Err(StatusCode::METHOD_NOT_ALLOWED);
-                    }
                 }
-                Ok::<Response, StatusCode>(next.run(req).await)
+                let mut response: Response = if req.method() == "OPTIONS" && origin.is_some() {
+                    let mut preflight = StatusCode::NO_CONTENT.into_response();
+                    let headers = preflight.headers_mut();
+                    headers.insert("access-control-allow-methods", "POST".parse().unwrap());
+                    headers.insert("access-control-allow-headers", "Authorization, Content-Type, Accept, Mcp-Protocol-Version, Mcp-Method, Mcp-Name, Mcp-Session-Id, Last-Event-ID".parse().unwrap());
+                    headers.insert("access-control-max-age", "600".parse().unwrap());
+                    preflight
+                } else if !h
+                    .get("authorization")
+                    .is_some_and(|s| bool::from(s.as_bytes().ct_eq(expected.as_bytes())))
+                {
+                    StatusCode::UNAUTHORIZED.into_response()
+                } else if req.method() != "POST" {
+                    StatusCode::METHOD_NOT_ALLOWED.into_response()
+                } else {
+                    next.run(req).await
+                };
+                response
+                    .headers_mut()
+                    .append("vary", "Origin".parse().unwrap());
+                if let Some(origin) = origin {
+                    response
+                        .headers_mut()
+                        .insert("access-control-allow-origin", origin);
+                }
+                Ok::<Response, StatusCode>(response)
             }
         },
     );
@@ -147,7 +203,18 @@ pub async fn serve(server: Server, host: String, port: u16) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::hostname;
+    use super::{hostname, probe_address};
+    #[test]
+    fn probe_follows_the_bind_address() {
+        for (bind, expected) in [
+            ("0.0.0.0:3123", "127.0.0.1:3123"),
+            ("[::]:3123", "[::1]:3123"),
+            ("[::1]:3123", "[::1]:3123"),
+            ("127.0.0.2:3123", "127.0.0.2:3123"),
+        ] {
+            assert_eq!(probe_address(bind.parse().unwrap()).to_string(), expected);
+        }
+    }
     #[test]
     fn authority_must_have_one_host_and_an_optional_port() {
         assert_eq!(hostname("[FD7A::1]:3000").as_deref(), Some("fd7a::1"));

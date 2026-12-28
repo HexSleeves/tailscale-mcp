@@ -109,7 +109,17 @@ impl ServerHandler for Server {
         }
         let run = async {
             if let Err(e) = c.input.validate(&a) {
-                bail!("Invalid or missing argument at {}", e.instance_path())
+                if let jsonschema::error::ValidationErrorKind::Required { property } = e.kind() {
+                    bail!(
+                        "Missing required argument at {}/{}",
+                        e.instance_path(),
+                        property.as_str().unwrap_or("unknown")
+                    );
+                }
+                if e.instance_path().as_str().is_empty() {
+                    bail!("Invalid arguments at schema {}", e.schema_path());
+                }
+                bail!("Invalid argument at {}", e.instance_path())
             }
             let value = self.backend.call(&r.name, &a).await?;
             ensure!(c.output.is_valid(&value), "Unexpected upstream result");
@@ -244,7 +254,7 @@ fn parse_settings(contents: &str, strict: bool) -> Result<HashMap<String, String
                     }
                     _ => raw.to_owned(),
                 };
-                settings.entry(m[1].to_owned()).or_insert(value);
+                settings.insert(m[1].to_owned(), value);
                 rest = rest[m[0].len()..].trim_start();
                 continue;
             }
@@ -263,6 +273,10 @@ fn dotenv_quotes_do_not_hide_following_settings() {
     let file =
         "\u{feff}MOTD=Don't panic\r\nTAILSCALE_TAILNET=chosen\nB=it's\nMULTI=\"a\nb\" # comment\n";
     let settings = parse_settings(file, false).unwrap();
+    assert_eq!(
+        parse_settings("KEY=old\nKEY=new", true).unwrap()["KEY"],
+        "new"
+    );
     assert_eq!(settings["MOTD"], "Don't panic");
     assert_eq!(settings["TAILSCALE_TAILNET"], "chosen");
     assert_eq!(settings["MULTI"], "a\nb");
@@ -290,18 +304,7 @@ async fn main() -> Result<()> {
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--healthcheck" => {
-                let port = port.parse::<u16>()?;
-                reqwest::Client::builder()
-                    .no_proxy()
-                    .timeout(std::time::Duration::from_secs(3))
-                    .build()?
-                    .get(format!("http://127.0.0.1:{port}/health"))
-                    .send()
-                    .await?
-                    .error_for_status()?;
-                return Ok(());
-            }
+            "--healthcheck" => mode = "healthcheck".into(),
             "--stdio" => mode = "stdio".into(),
             "--http" => mode = "http".into(),
             "--host" => host = args.next().context("--host requires a value")?,
@@ -314,6 +317,9 @@ async fn main() -> Result<()> {
             }
             _ => bail!("Unknown command line option"),
         }
+    }
+    if mode == "healthcheck" {
+        return http::probe(&host, port.parse()?).await;
     }
     let server = Server::new()?;
     match mode.as_str() {

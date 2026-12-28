@@ -68,7 +68,7 @@ cargo build --locked
 bun scripts/transport-check.ts
 ```
 
-The integration suite uses a loopback OAuth and REST fixture and a CLI double. The last command runs the same 2025 and 2026 protocol checks as the TypeScript binary. Bun is only needed for this shared test.
+The integration suite uses a loopback OAuth and REST fixture and a CLI double. The last command runs the same 2025 and 2026 protocol checks as the TypeScript binary. Bun is only needed for this shared test. It uses the debug executable under `target/debug` (including the `.exe` suffix on Windows) and runs each server in a temporary directory without loading the checkout’s `.env`.
 
 ### npm compatibility
 

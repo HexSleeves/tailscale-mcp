@@ -14,7 +14,7 @@ async function main(): Promise<void> {
       return;
     }
 
-    startStdioTransport({ config, logger });
+    await startStdioTransport({ config, logger });
   } catch (error) {
     logger.error("Fatal startup error", error);
     await logger.close();

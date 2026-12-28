@@ -3,7 +3,36 @@ use reqwest::{Client, Method, Url};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
+#[derive(Default)]
+struct DeviceLocks(std::sync::Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>);
+
+impl DeviceLocks {
+    fn for_device(&self, id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self.0.lock().unwrap();
+        if let Some(lock) = locks.get(id).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(Mutex::new(()));
+        locks.insert(id.to_owned(), Arc::downgrade(&lock));
+        lock
+    }
+}
+
+#[tokio::test]
+async fn overlapping_device_writes_share_a_lock_only_for_the_same_id() {
+    let locks = DeviceLocks::default();
+    let first = locks.for_device("a").lock_owned().await;
+    let other = locks.for_device("b");
+    assert!(other.try_lock().is_ok());
+    let second = locks.for_device("a");
+    assert!(second.try_lock().is_err());
+    drop(first);
+    assert!(second.try_lock().is_ok());
+}
+
 pub struct Backend {
+    writes: DeviceLocks,
     base: Url,
     client: Client,
     credentials: Credentials,
@@ -35,6 +64,10 @@ fn duration(key: &str) -> Result<Duration> {
     Ok(Duration::from_millis(ms))
 }
 impl Backend {
+    pub async fn lock_device(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        self.writes.for_device(id).lock_owned().await
+    }
+
     pub fn new() -> Result<Self> {
         let mut base = Url::parse(&setting(
             "TAILSCALE_API_BASE_URL",
@@ -76,6 +109,7 @@ impl Backend {
             _ => bail!("Both OAuth credentials are required"),
         };
         Ok(Self {
+            writes: DeviceLocks::default(),
             base,
             credentials,
             client: Client::builder()

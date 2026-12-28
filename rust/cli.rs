@@ -28,7 +28,10 @@ impl Backend {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .context(Unavailable)?;
+            .map_err(|err| match err.kind() {
+                std::io::ErrorKind::NotFound => anyhow::Error::new(Unavailable),
+                _ => anyhow::Error::new(err).context("Could not start Tailscale CLI"),
+            })?;
         let mut stdout = child.stdout.take().unwrap();
         let mut stderr = child.stderr.take().unwrap();
         let collect = async move {
@@ -56,12 +59,13 @@ impl Backend {
             if !child.wait().await?.success() {
                 let key = args.iter().find_map(|s| s.strip_prefix("--authkey="));
                 let detail = log::redact(&String::from_utf8_lossy(&err), key);
-                return Err(
-                    anyhow::Error::new(Unavailable).context(if detail.is_empty() {
-                        "Tailscale CLI failed".to_owned()
+                bail!(
+                    "{}",
+                    if detail.is_empty() {
+                        "Tailscale CLI failed"
                     } else {
-                        detail
-                    }),
+                        &detail
+                    }
                 );
             }
             Ok(String::from_utf8_lossy(&out).trim().to_owned())

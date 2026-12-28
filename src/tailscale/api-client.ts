@@ -1,5 +1,6 @@
 import type { AppConfig } from "../config/env.js";
 import type { AppLogger } from "../observability/logger.js";
+import { redact } from "../observability/redaction.js";
 import { withHttpTimeout } from "./http-timeout.js";
 import { OAuthTokenProvider } from "./oauth-token-provider.js";
 
@@ -232,9 +233,24 @@ export class TailscaleApiClient {
       maxBytes?: number;
     } = {},
   ): Promise<ApiResult<T>> {
+    let authorization = "";
+    const safeError = (input: string) => {
+      let message = input;
+      const secrets = [
+        authorization.slice("Bearer ".length),
+        this.config.TAILSCALE_API_KEY,
+        this.config.TAILSCALE_OAUTH_CLIENT_SECRET,
+        this.config.MCP_HTTP_BEARER_TOKEN,
+      ];
+      for (const secret of secrets) {
+        if (secret) message = message.replaceAll(secret, "[REDACTED]");
+      }
+      return redact(message);
+    };
     try {
+      authorization = await this.authHeader();
       const headers = new Headers({
-        Authorization: await this.authHeader(),
+        Authorization: authorization,
         Accept: options.accept ?? "application/json",
       });
 
@@ -282,7 +298,11 @@ export class TailscaleApiClient {
               ? String(data.error)
               : `HTTP ${response.status}`;
 
-        return { success: false, error, statusCode: response.status };
+        return {
+          success: false,
+          error: safeError(error),
+          statusCode: response.status,
+        };
       }
 
       return {
@@ -291,10 +311,13 @@ export class TailscaleApiClient {
         statusCode: response.status,
       };
     } catch (error) {
-      this.logger.error("Tailscale API request failed", error);
+      const message = safeError(
+        error instanceof Error ? error.message : String(error),
+      );
+      this.logger.error("Tailscale API request failed", message);
       return {
         success: false,
-        error: error instanceof Error ? error.message : String(error),
+        error: message,
         statusCode: 0,
       };
     }

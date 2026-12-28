@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 
+const windows = process.platform === "win32";
+const cwd = mkdtempSync(join(tmpdir(), "tailscale-mcp-"));
+const origin = "https://client.test";
 const requests: string[] = [];
 const upstream = Bun.serve({
   hostname: "127.0.0.1",
@@ -31,20 +36,23 @@ async function check(mode: "stdio" | "http", version: string) {
   const child = Bun.spawn(
     [
       resolve(
-        process.env.MCP_TEST_BINARY ?? "target/debug/tailscale-mcp-server",
+        process.env.MCP_TEST_BINARY ??
+          (windows
+            ? "target/debug/tailscale-mcp-server.exe"
+            : "target/debug/tailscale-mcp-server"),
       ),
     ],
     {
-      cwd: "/tmp",
+      cwd,
       env: {
-        DOTENV_CONFIG_PATH: "/dev/null",
+        ...(windows ? { SystemRoot: process.env.SystemRoot } : {}),
         MCP_TRANSPORT: mode,
         MCP_HTTP_BEARER_TOKEN: token,
         MCP_HTTP_PORT: url.port,
-        MCP_ALLOWED_ORIGINS: "https://client.test",
+        MCP_ALLOWED_ORIGINS: origin,
         TAILSCALE_API_BASE_URL: upstream.url.origin,
         TAILSCALE_API_KEY: "fixture",
-        TAILSCALE_CLI_PATH: "/nonexistent",
+        TAILSCALE_CLI_PATH: join(cwd, "nonexistent"),
       },
       stdin: "pipe",
       stdout: "pipe",
@@ -78,6 +86,7 @@ async function check(mode: "stdio" | "http", version: string) {
         Authorization: `Bearer ${token}`,
         Accept: "application/json, text/event-stream",
         "Content-Type": "application/json",
+        Origin: origin,
         "MCP-Protocol-Version": version,
         ...(modern
           ? {
@@ -90,6 +99,7 @@ async function check(mode: "stdio" | "http", version: string) {
     });
     const text = await res.text();
     assert(res.ok, text);
+    assert.equal(res.headers.get("access-control-allow-origin"), origin);
     if (notification) return;
     return JSON.parse(
       text
@@ -110,7 +120,39 @@ async function check(mode: "stdio" | "http", version: string) {
           break;
         await Bun.sleep(25);
       }
-      assert.equal((await fetch(url)).status, 401);
+      const denied = await fetch(url, {
+        method: "POST",
+        headers: { Origin: origin },
+      });
+      assert.equal(denied.status, 401);
+      assert.equal(denied.headers.get("access-control-allow-origin"), origin);
+      for (const requested of [origin, "https://other.test"]) {
+        const preflight = await fetch(url, {
+          method: "OPTIONS",
+          headers: {
+            Origin: requested,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers":
+              "authorization,content-type,mcp-method",
+          },
+        });
+        assert.equal(preflight.status, requested === origin ? 204 : 403);
+        assert.equal(
+          preflight.headers.get("access-control-allow-origin"),
+          requested === origin ? origin : null,
+        );
+        if (requested === origin) {
+          assert.equal(
+            preflight.headers.get("access-control-allow-methods"),
+            "POST",
+          );
+          assert.match(
+            preflight.headers.get("access-control-allow-headers") ?? "",
+            /authorization/i,
+          );
+          assert.match(preflight.headers.get("vary") ?? "", /origin/i);
+        }
+      }
       for (const [origin, status] of [
         ["null", 403],
         ["https://other.test", 403],
@@ -182,6 +224,16 @@ async function check(mode: "stdio" | "http", version: string) {
     assert.equal((await call("manage_routes")).result.isError, true);
     const unknown = await call("unknown");
     assert(unknown.error || unknown.result.isError);
+    if (mode === "http" && modern) {
+      let status = 0;
+      for (let i = 0; i <= 120 && status !== 429; i++) {
+        const response = await fetch(url);
+        status = response.status;
+        await response.text();
+      }
+      assert.equal(status, 429);
+      assert.equal((await fetch(new URL("/health", url))).status, 200);
+    }
     console.log(mode, version, "passed");
   } finally {
     child.kill();
@@ -196,4 +248,5 @@ try {
   assert.deepEqual(requests, Array(4).fill("GET /api/v2/tailnet/-/devices"));
 } finally {
   await upstream.stop(true);
+  rmSync(cwd, { recursive: true, force: true });
 }

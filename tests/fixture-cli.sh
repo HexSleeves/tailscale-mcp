@@ -6,6 +6,12 @@ case "${FIXTURE_MODE:-}" in
   large) head -c 9000000 /dev/zero; head -c 9000000 /dev/zero >&2 ;;
   fail) echo "invalid hostname $*" >&2; exit 1 ;;
 esac
+if [ "$1" = up ]; then
+  case "$*" in
+    "up --accept-routes=true --accept-dns=false"|"up --accept-routes=false --accept-dns=false") exit 0 ;;
+    *) exit 1 ;;
+  esac
+fi
 if [ "$1" = status ]; then
   echo '{"Peer":{"a":{"ID":"a","HostName":"peer"}}}'
 else

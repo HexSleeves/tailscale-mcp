@@ -36,6 +36,41 @@ describe("TailscaleApiClient", () => {
     globalThis.fetch = originalFetch;
   });
 
+  test("redacts upstream credentials from returned and logged errors", async () => {
+    const logged: unknown[] = [];
+    const client = new TailscaleApiClient(
+      loadConfig({
+        TAILSCALE_OAUTH_CLIENT_ID: "fixture",
+        TAILSCALE_OAUTH_CLIENT_SECRET: "client-secret",
+        TAILSCALE_API_KEY: "unused-key",
+      }),
+      { ...logger, error: (...args) => logged.push(args) },
+    );
+    const message =
+      "bad policy: issued-token client-secret unused-key Bearer other.token";
+    let fail = false;
+    globalThis.fetch = Object.assign(
+      async (url: Parameters<typeof fetch>[0]) => {
+        if (String(url).endsWith("/oauth/token"))
+          return Response.json({
+            access_token: "issued-token",
+            expires_in: 3600,
+          });
+        if (fail) throw new Error(message);
+        return Response.json({ message }, { status: 400 });
+      },
+      { preconnect: originalFetch.preconnect },
+    );
+    for (fail of [false, true]) {
+      const result = await client.validateACL("{}");
+      expect(result.error).toContain("bad policy");
+      expect(JSON.stringify([result, logged])).not.toMatch(
+        /issued-token|client-secret|unused-key|other\.token/,
+      );
+    }
+    expect(logged).toHaveLength(1);
+  });
+
   test("requests all device fields when route fields are needed", async () => {
     const client = createClient();
 

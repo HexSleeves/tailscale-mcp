@@ -53,34 +53,14 @@ tailscale-mcp-server
 
 ### Option 2: Docker
 
-#### Docker Hub
+For a detached HTTP server, put your API key or OAuth credentials and a separate `MCP_HTTP_BEARER_TOKEN` of at least 32 characters in `.env`. Run these commands from the repository root.
 
-```bash
-# Pull and run from Docker Hub
-docker run -d \
-  --name tailscale-mcp \
-  -e TAILSCALE_API_KEY=your_api_key \
-  -e TAILSCALE_TAILNET=your_tailnet \
-  hexsleeves/tailscale-mcp-server:latest
+```sh
+docker build --target http -t tailscale-mcp:http-local .
+docker run -d --name tailscale-mcp --env-file .env -p 127.0.0.1:3000:3000 tailscale-mcp:http-local
 ```
 
-#### GitHub Container Registry
-
-```bash
-# Pull and run from GitHub Container Registry
-docker run -d \
-  --name tailscale-mcp \
-  -e TAILSCALE_API_KEY=your_api_key \
-  -e TAILSCALE_TAILNET=your_tailnet \
-  ghcr.io/hexsleeves/tailscale-mcp-server:latest
-```
-
-#### Docker Compose
-
-```bash
-# Use the included docker-compose.yml
-docker-compose up -d
-```
+Alternatively, run `docker compose up --build -d --wait`. See [Docker setup](../docs/docker.md) for the stdio image, health checks and port mapping.
 
 ## Configuration
 

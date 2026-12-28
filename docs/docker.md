@@ -19,18 +19,20 @@ Set credentials in the environment or a local `.env`. Set a separate `MCP_HTTP_B
 ```sh
 docker compose up --build -d --wait
 docker compose ps
-curl -fsS "http://127.0.0.1:${MCP_HTTP_PORT:-3000}/health"
+curl -fsS "http://$(docker compose port tailscale-mcp 3000)/health"
 ```
 
-Compose publishes only on host loopback. The container listens on port 3000 on its bridge interface. If you set a host port in the Compose env file, use that port for curl and the client. Send MCP requests to `/mcp` with an Authorization bearer header. Browser clients also need an exact origin in `MCP_ALLOWED_ORIGINS`. The built-in health probe checks the local HTTP listener without calling Tailscale.
+Compose publishes only on host loopback. The container listens on port 3000 on its bridge interface. The curl command reads the published address from Compose, including any port set in the Compose env file. Send MCP requests to `/mcp` with an Authorization bearer header. Browser clients also need an exact origin in `MCP_ALLOWED_ORIGINS`. The built-in health probe checks the local HTTP listener without calling Tailscale.
 
-For direct Docker use, explicitly select HTTP when migrating from the old HTTP image.
+For a detached container, build the `http` target. Put either `TAILSCALE_API_KEY` or both `TAILSCALE_OAUTH_CLIENT_ID` and `TAILSCALE_OAUTH_CLIENT_SECRET` in a dedicated `.env` file along with `MCP_HTTP_BEARER_TOKEN`. Use plain `NAME=value` lines without shell quotes. Docker passes every entry to the container.
 
 ```sh
-docker run --rm -p 127.0.0.1:3000:3000 \
-  -e TAILSCALE_API_KEY -e MCP_HTTP_BEARER_TOKEN \
-  tailscale-mcp:rust-local --http --host 0.0.0.0
+docker build --target http -t tailscale-mcp:http-local .
+docker run -d --name tailscale-mcp --env-file .env -p 127.0.0.1:3000:3000 tailscale-mcp:http-local
+docker inspect --format '{{.State.Health.Status}}' tailscale-mcp
 ```
+
+The HTTP target starts with `--http --host 0.0.0.0 --port 3000` and includes an executable health check. Change only the host side of the port mapping when using another local port. The default stdio image has no automatic probe. If you run it with explicit HTTP arguments, configure your orchestrator to execute `/usr/local/bin/tailscale-mcp-server --healthcheck` with the same host and port as the server.
 
 Use `docker compose logs tailscale-mcp` to diagnose startup errors and `docker compose down` to stop the local service.
 

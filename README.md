@@ -89,6 +89,8 @@ Plus one auth method:
 - OAuth client credentials: `TAILSCALE_OAUTH_CLIENT_ID` + `TAILSCALE_OAUTH_CLIENT_SECRET` (preferred).
 - Legacy API key: `TAILSCALE_API_KEY`.
 
+For `manage_exit_nodes`, both `advertise` and `stop_advertising` require a `deviceId` and an explicit, nonempty `routes` array. Older clients that relied on implicit IPv4 and IPv6 defaults should send `"routes": ["0.0.0.0/0", "::/0"]` only when both default routes are intended.
+
 The local **Tailscale CLI** is optional. It is only required for CLI-backed tools: `list_local_peers`, `get_network_status`, `connect_network`, `disconnect_network`, `ping_peer`, `get_version`, and `manage_exit_nodes` (set/clear operations).
 
 ---

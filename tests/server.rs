@@ -38,7 +38,7 @@ async fn fixture(
         Json(match path.as_str() {
             "/api/v2/tailnet/-/dns/nameservers" => V::Null,
             "/api/v2/tailnet/-/settings" => {
-                json!({"name":null,"organization":3,"fileSharing":null})
+                json!({"name":null,"organization":3,"fileSharing":false})
             }
             "/api/v2/device/b/routes" => json!({"enabledRoutes":null}),
             "/api/v2/oauth/token" => json!({"access_token":"fixture-token","expires_in":3600}),
@@ -47,6 +47,9 @@ async fn fixture(
             }
             "/api/v2/tailnet/-/acl/validate" if body.as_ref() == b"failed" => {
                 json!({"message":"test(s) failed","data":[{"errors":["expected deny"]}]})
+            }
+            "/api/v2/tailnet/-/acl/validate" if body.as_ref() == b"negative" => {
+                json!({"valid":false})
             }
             "/api/v2/device/a" => device,
             "/api/v2/device/a/routes" => {
@@ -166,10 +169,33 @@ async fn inventory_diagnostics_and_resources() {
         "a"
     );
     assert_eq!(c.tool("tailnet_health", json!({})).await["offline"], 1);
+    let info = c.tool("get_tailnet_info", json!({})).await;
+    let summary = &info["tailnet"];
+    assert_eq!(summary["complete"], false);
+    assert_eq!(summary["fileSharing"], false);
+    assert!(summary.get("name").is_none() && summary.get("organization").is_none());
     assert_eq!(
-        c.tool("get_tailnet_info", json!({})).await["tailnet"]["complete"],
-        true
+        summary["unavailable"],
+        json!([
+            "name",
+            "organization",
+            "dns",
+            "magicDNS",
+            "networkLockEnabled"
+        ])
     );
+    let resource = c
+        .rpc(
+            "resources/read",
+            json!({"uri":"tailscale://tailnet/summary"}),
+        )
+        .await;
+    assert_eq!(
+        resource["contents"][0]["uri"],
+        "tailscale://tailnet/summary"
+    );
+    let data: V = serde_json::from_str(resource["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(&data, summary);
     assert_eq!(
         c.tool("device_key_expiry", json!({})).await["keys"][0]["expired"],
         true
@@ -208,7 +234,6 @@ async fn inventory_diagnostics_and_resources() {
         "tailscale://devices",
         "tailscale://devices/a",
         "tailscale://acl/current",
-        "tailscale://tailnet/summary",
     ] {
         assert_eq!(
             c.rpc("resources/read", json!({"uri":uri})).await["contents"][0]["uri"],
@@ -275,6 +300,11 @@ async fn rejected_writes_never_reach_tailscale() {
         c.tool("validate_policy", json!({"policy":"failed"})).await["valid"],
         false
     );
+    assert_eq!(
+        c.tool("validate_policy", json!({"policy":"negative"}))
+            .await["valid"],
+        false
+    );
     c.denied("manage_dns", json!({"operation":"get_nameservers"}))
         .await;
     let error = c
@@ -300,6 +330,27 @@ async fn rejected_writes_never_reach_tailscale() {
         ("manage_webhooks", "delete"),
     ] {
         admin.denied(name, json!({"operation":op})).await;
+    }
+    let missing = admin
+        .rpc(
+            "tools/call",
+            json!({"name":"manage_policy_file","arguments":{"operation":"update"}}),
+        )
+        .await;
+    assert!(
+        missing["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("/policy"),
+        "{missing}"
+    );
+    for operation in ["advertise", "stop_advertising"] {
+        admin
+            .denied(
+                "manage_exit_nodes",
+                json!({"operation":operation,"deviceId":"a"}),
+            )
+            .await;
     }
     assert!(admin.requests.lock().unwrap().is_empty());
 }
@@ -394,6 +445,14 @@ async fn cli_dispatch() {
         "set --exit-node="
     );
     assert_eq!(
+        c.tool(
+            "connect_network",
+            json!({"acceptDNS":false,"acceptRoutes":true})
+        )
+        .await["message"],
+        "Connected"
+    );
+    assert_eq!(
         c.tool("connect_network", json!({})).await["message"],
         "Connected"
     );
@@ -406,7 +465,11 @@ async fn cli_dispatch() {
 #[cfg(unix)]
 #[tokio::test]
 async fn cli_failures_preserve_limits_and_redact_arguments() {
-    for (mode, deadline, expected) in [("slow", "100", "timeout"), ("large", "3000", "16 MiB")] {
+    for (mode, deadline, expected) in [
+        ("slow", "100", "timeout"),
+        ("large", "3000", "16 MiB"),
+        ("fail", "3000", "invalid hostname"),
+    ] {
         let mut c = Client::with_env(
             "read",
             &[
