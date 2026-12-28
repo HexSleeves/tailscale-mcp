@@ -146,7 +146,7 @@ Add `TAILSCALE_ALLOWED_TOOL_RISK` to the `env` block:
 "TAILSCALE_ALLOWED_TOOL_RISK": "write"
 ```
 
-Set to `"admin"` to unlock destructive operations (delete, deauthorize, connect/disconnect, key mutation).
+Use `"write"` to authorize a device or expire its device key. Use `"admin"` to create or delete auth keys, deauthorize or delete a device, or connect or disconnect the host.
 
 #### Local Docker image
 
@@ -304,8 +304,8 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 ### Risk levels
 
 - `read` — list devices, inspect status, read resources, run diagnostics.
-- `write` — update ACLs, DNS, routes, policy files, webhooks, tags, and other mutating settings.
-- `admin` — destructive or host-affecting operations: delete, deauthorize, connect, disconnect, auth key mutation, file sharing changes, exit node control.
+- `write` allows device authorization and device-key expiry, plus updates to ACLs, DNS, routes, policy files, webhooks, tags and file sharing.
+- `admin` also allows device deletion and deauthorization, connecting or disconnecting the host, creating or deleting auth keys and controlling exit nodes.
 
 ---
 
