@@ -2,6 +2,7 @@ import type { CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { jsonContent, toMcpError } from "../../observability/errors.js";
 import { requireRisk } from "../../security/scopes.js";
+import { inventoryStatus } from "../schemas/tailscale.js";
 import {
   DevicesOutputSchema,
   MessageOutputSchema,
@@ -48,8 +49,8 @@ export function registerDeviceTools(
             );
 
         return {
-          structuredContent: { devices: visibleDevices },
-          content: jsonContent({ devices: visibleDevices }),
+          structuredContent: { ...inventoryStatus, devices: visibleDevices },
+          content: jsonContent({ ...inventoryStatus, devices: visibleDevices }),
         };
       } catch (error) {
         return toMcpError(error);

@@ -7,6 +7,8 @@ const ListedDeviceSummarySchema = DeviceSummarySchema.extend({
 });
 
 export const DevicesOutputSchema = z.object({
+  source: z.literal("rest"),
+  complete: z.boolean(),
   devices: z.array(ListedDeviceSummarySchema),
 });
 

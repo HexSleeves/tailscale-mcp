@@ -9,7 +9,7 @@ import {
   MessageOutputSchema,
   TailnetOutputSchema,
 } from "../schemas/tool-results.js";
-import { required } from "./required.js";
+
 import type { ServerWithTools, ToolContext } from "./types.js";
 
 export function registerAdminTools(
@@ -95,8 +95,8 @@ export function registerAdminTools(
         }),
         {
           set: "deviceId",
-          advertise: "deviceId",
-          stop_advertising: "deviceId",
+          advertise: ["deviceId", "routes"],
+          stop_advertising: ["deviceId", "routes"],
         },
       ),
       outputSchema: DataOutputSchema,
@@ -109,7 +109,9 @@ export function registerAdminTools(
         );
 
         if (input.operation === "list") {
-          const devices = await context.tailscale.listDevices();
+          const devices = await context.tailscale.listDevices({
+            includeRoutes: true,
+          });
           const data = devices.filter((device) => {
             return (
               device.advertisedRoutes.includes("0.0.0.0/0") ||
@@ -131,7 +133,7 @@ export function registerAdminTools(
                   .then(readCliMessage)
               : await context.tailscale.manageRoutes(
                   input.deviceId,
-                  required(input.routes, "routes"),
+                  input.routes,
                   input.operation === "advertise",
                 );
 

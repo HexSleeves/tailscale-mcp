@@ -64,6 +64,9 @@ export const sampleDevice: DeviceSummary = {
 };
 
 export const sampleSummary: TailnetSummary = {
+  source: "rest",
+  complete: true,
+  unavailable: [],
   name: "my-tailnet",
   organization: "example",
   devices: [sampleDevice],

@@ -164,12 +164,17 @@ export class TailscaleService {
       this.api.getTailnetInfo(),
       this.listDevices(),
     ]);
-    const record =
-      tailnet.success && tailnet.data && typeof tailnet.data === "object"
-        ? (tailnet.data as Record<string, unknown>)
-        : {};
+    const complete =
+      tailnet.success &&
+      !!tailnet.data &&
+      typeof tailnet.data === "object" &&
+      !Array.isArray(tailnet.data);
+    const record = complete ? (tailnet.data as Record<string, unknown>) : {};
 
     return {
+      source: "rest",
+      complete,
+      unavailable: complete ? [] : ["settings"],
       name: typeof record.name === "string" ? record.name : undefined,
       organization:
         typeof record.organization === "string"

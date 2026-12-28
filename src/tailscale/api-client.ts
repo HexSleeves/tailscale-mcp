@@ -30,7 +30,9 @@ export class TailscaleApiClient {
     if (!result.success) {
       return result as ApiResult<unknown[]>;
     }
-    return { ...result, data: result.data?.devices ?? [] };
+    if (!Array.isArray(result.data?.devices))
+      return { success: false, error: "Invalid device inventory response" };
+    return { ...result, data: result.data.devices };
   }
 
   async getDevice(deviceId: string): Promise<ApiResult<unknown>> {
@@ -74,7 +76,7 @@ export class TailscaleApiClient {
   }
 
   async getTailnetInfo(): Promise<ApiResult<unknown>> {
-    return this.request(`/tailnet/${this.tailnet}`);
+    return this.getTailnetSettings();
   }
 
   async getACL(): Promise<ApiResult<string>> {

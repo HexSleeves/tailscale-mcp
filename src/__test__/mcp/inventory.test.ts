@@ -70,3 +70,38 @@ test("a failed CLI cannot mask an API failure or produce a successful empty summ
     "API access denied",
   );
 });
+
+test("empty REST inventory stays authoritative when local peers exist and settings are unavailable", async () => {
+  const svc = await TailscaleService.create({
+    config: makeConfig(),
+    logger: silentLogger,
+  });
+  const peers = mock(async () => ({ success: true, data: [sampleDevice] }));
+  svc.cli.listDevices = peers;
+  svc.api.listDevices = async () => ({ success: true, data: [] });
+  svc.api.getTailnetInfo = async () => ({ success: false, error: "forbidden" });
+  const { client, close } = await connectClient(svc);
+  try {
+    for (const [name, uri] of [
+      ["list_devices", "tailscale://devices"],
+      ["get_tailnet_info", "tailscale://tailnet/summary"],
+    ]) {
+      const expected = {
+        source: "rest",
+        complete: name === "list_devices",
+        devices: [],
+      };
+      const result = await client.callTool({ name, arguments: {} });
+      expect(result.structuredContent).toMatchObject(
+        name === "list_devices" ? expected : { tailnet: expected },
+      );
+      const resource = await client.readResource({ uri });
+      const content = resource.contents[0];
+      if (!("text" in content)) throw new Error("Expected JSON text");
+      expect(JSON.parse(content.text)).toMatchObject(expected);
+    }
+    expect(peers).not.toHaveBeenCalled();
+  } finally {
+    await close();
+  }
+});
