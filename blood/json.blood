@@ -31,6 +31,11 @@ fn require(ok: bool, message: str) fails { Failure } {
 }
 fn valid(schema: std.json.Value, v: std.json.Value) -> bool {
     let kind = text(schema,"type")
+    if schema is .Object { keys: names, .. } && names.len()==1 {
+        if kind=="string" { return v.is_str() }
+        if kind=="boolean" { return v.is_bool() }
+        if kind=="null" { return v.is_null() }
+    }
     if kind == "string" {
         let .Some(s) = v.as_str() else { return false }
         if s.len() < number(schema,"minLength",0) { return false }
@@ -50,19 +55,22 @@ fn valid(schema: std.json.Value, v: std.json.Value) -> bool {
     if kind == "boolean" && !v.is_bool() { return false }
     if kind == "null" && !v.is_null() { return false }
     if kind == "array" {
-        if !v.is_array() || v.len() < number(schema,"minItems",0) { return false }
+        let .List { items } = v else { return false }
+        if items.len() < number(schema,"minItems",0) { return false }
         let item = field(schema,"items")
-        for x in values(v) { if !valid(item,x) { return false } }
+        for i in 0..items.len() { if !valid(item,items.get(i)) { return false } }
     }
     if kind == "object" && !v.is_object() { return false }
     let props = field(schema,"properties")
-    for name in values(field(schema,"required")) {
-        if (try v.get(name.as_str() ?? "")) is .Err(_) { return false }
+    if field(schema,"required") is .List { items: names } {
+        for i in 0..names.len() {
+            if (try v.get(names.get(i).as_str() ?? "")) is .Err(_) { return false }
+        }
     }
-    if props.is_object() {
-        for k in keys(v) {
-            if (try props.get(k)) is .Ok(child) {
-                if !valid(child,field(v,k)) { return false }
+    if props.is_object() && v is .Object { keys: names, values: members } {
+        for i in 0..names.len() {
+            if (try props.get(names.get(i))) is .Ok(child) {
+                if !valid(child,members.get(i)) { return false }
             } else if field(schema,"additionalProperties") == .Bool(false) { return false }
         }
     }

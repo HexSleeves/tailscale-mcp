@@ -169,7 +169,7 @@ fn run(mut b: Backend, name: str, a: std.json.Value) -> std.json.Value needs { h
         "get_version_info" => obj([("message",string("tailscale-mcp-server")),("version",string("2.0.0"))]),
         "list_devices" => {
             let full = field(a,"includeRoutes")==.Bool(true)
-            page(devices(mut b,full,full)?,a)
+            page(inventory(mut b,full)?,a)?
         }
         "get_tailnet_info" => obj([("tailnet",summary(mut b)?)]),
         "configuration_history" => history(mut b,a)?,

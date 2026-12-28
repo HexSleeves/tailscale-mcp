@@ -64,9 +64,31 @@ test "the HTTP budget resets at the minute boundary" {
 }
 
 test "a full page preserves inventory order unless paging is requested" {
-    let ds: Vec<std.json.Value> = [parse(r#"{"id":"z"}"#)?,parse(r#"{"id":"a"}"#)?]
-    let all = page(ds.clone(),parse("{}")?)
-    assert field(all,"devices")==array(ds.clone())
-    let sorted = page(move ds,parse(r#"{"limit":2}"#)?)
-    assert field(sorted,"devices")==parse(r#"[{"id":"a"},{"id":"z"}]"#)?
+    let ds = parse(r#"[{"ID":"z","HostName":"web","online":false},{"id":"a","online":true}]"#)?
+    let first = device(ds.at(0)?,false)?
+    let second = device(ds.at(1)?,false)?
+    let all = page(ds,parse("{}")?)?
+    assert field(all,"devices")==array([first.clone(),second.clone()])
+    let sorted = page(ds,parse(r#"{"limit":2}"#)?)?
+    assert field(sorted,"devices")==array([second,first.clone()])
+    let filtered = page(ds,parse(r#"{"limit":1,"online":false}"#)?)?
+    assert field(filtered,"devices")==array([first])
+    assert field(filtered,"total")==num(1)
+    let invalid = parse(r#"[{"id":"a"},{}]"#)?
+    assert (try page(invalid,parse(r#"{"limit":1}"#)?)) is .Err(_)
+}
+
+test "inventory validation checks every row and nested item" {
+    let schema = parse(r#"{"type":"array","items":{"type":"object","required":["id","tags"],"additionalProperties":false,"properties":{"id":{"type":"string","minLength":1},"tags":{"type":"array","items":{"type":"string"}},"online":{"type":"boolean"}}}}"#)?
+    let good = parse(r#"{"id":"a","tags":["tag:web"],"online":false}"#)?
+    assert valid(schema,array([good.clone()]))
+    for bad in [
+        r#"{"id":"a"}"#,
+        r#"{"id":"","tags":[]}"#,
+        r#"{"id":"b","tags":["ok",false]}"#,
+        r#"{"id":"b","tags":[],"online":0}"#,
+        r#"{"id":"b","tags":[],"extra":true}"#
+    ] {
+        assert !valid(schema,array([good.clone(),parse(bad)?]))
+    }
 }

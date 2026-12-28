@@ -2,7 +2,12 @@ namespace tailnet
 
 fn strings(v: std.json.Value) -> Vec<std.json.Value> {
     let out = Vec.new<std.json.Value>()
-    for x in values(v) { if x.is_str() { out.push(x.clone()) } }
+    if v is .List { items } {
+        for i in 0..items.len() {
+            let x = items.get(i)
+            if x.is_str() { out.push(x.clone()) }
+        }
+    }
     out
 }
 
@@ -14,11 +19,15 @@ fn pick(v: std.json.Value, names: Vec<str>, kind: str) -> std.json.Value {
     .Null
 }
 
-fn device(v: std.json.Value, routes: bool) -> std.json.Value fails { Failure } {
+fn device_id(v: std.json.Value) -> std.json.Value fails { Failure } {
     let id = pick(v,["id","ID","name","HostName"],"str")
     require(id.is_str(),"Missing device identifier")?
+    id
+}
+
+fn device(v: std.json.Value, routes: bool) -> std.json.Value fails { Failure } {
     let d = std.json.object()
-    d.push("id",id)
+    d.push("id",device_id(v)?)
     d.push("name",string(pick(v,["name","HostName","hostname"],"str").as_str() ?? ""))
     for (key,alias) in [("hostname","HostName"),("os","OS"),("lastSeen","LastSeen"),("expires","expires"),("online","connectedToControl"),("authorized","authorized"),("keyExpiryDisabled","keyExpiryDisabled")] {
         let x = if key == "online" { pick(v,["connectedToControl","online","Online"],"bool") }
@@ -34,12 +43,16 @@ fn device(v: std.json.Value, routes: bool) -> std.json.Value fails { Failure } {
     d.finish()
 }
 
-priv fn devices(mut b: Backend, full: bool, routes: bool) -> Vec<std.json.Value> needs { http.Client, std.sys.Clock } fails { Failure } {
+priv fn inventory(mut b: Backend, full: bool) -> std.json.Value needs { http.Client, std.sys.Clock } fails { Failure } {
     let path = if full { "${b.tail}/devices?fields=all" } else { "${b.tail}/devices" }
-    let list = field(get(mut b,path)?,"devices")
-    require(list.is_array(),"Invalid inventory")?
-    let out = Vec.new<std.json.Value>()
-    for d in values(list) { out.push(device(d,routes)?) }
+    field(get(mut b,path)?,"devices")
+}
+
+priv fn devices(mut b: Backend, full: bool, routes: bool) -> Vec<std.json.Value> needs { http.Client, std.sys.Clock } fails { Failure } {
+    let list = inventory(mut b,full)?
+    let .List { items } = list else { fail Failure { message:"Invalid inventory" } }
+    let out = Vec.with_capacity<std.json.Value>(items.len())
+    for i in 0..items.len() { out.push(device(items.get(i),routes)?) }
     out
 }
 
@@ -58,17 +71,31 @@ fn matches(d: std.json.Value, a: std.json.Value) -> bool {
     false
 }
 
-fn page(move ds: Vec<std.json.Value>, a: std.json.Value) -> std.json.Value {
-    let filtered = Vec.new<std.json.Value>()
-    for d in move ds { if matches(d,a) { filtered.push(move d) } }
-    let total = filtered.len()
+fn page(list: std.json.Value, a: std.json.Value) -> std.json.Value fails { Failure } {
+    let .List { items: rows } = list else { fail Failure { message:"Invalid inventory" } }
+    let routes = field(a,"includeRoutes")==.Bool(true)
+    let paged = number(a,"offset",0)!=0 || field(a,"limit").is_number()
+    let filter = field(a,"includeOffline")==.Bool(false) || field(a,"online").is_bool() ||
+        text(a,"os")!="" || text(a,"tag")!="" || text(a,"query")!=""
+    let index = Vec.new<(str,u64)>()
+    let items = Vec.new<std.json.Value>()
+    for i in 0..rows.len() {
+        let row = rows.get(i)
+        if paged && !filter {
+            index.push((device_id(row)?.as_str() ?? "",i))
+        } else {
+            let d = device(row,routes)?
+            if !filter || matches(d,a) {
+                if paged { index.push((text(d,"id"),i)) } else { items.push(move d) }
+            }
+        }
+    }
+    let total = if paged { index.len() } else { items.len() }
     let start = std.num.min<u64>(total,number(a,"offset",0))
     let end = std.num.min<u64>(total,start+number(a,"limit",total))
-    if start != 0 || field(a,"limit").is_number() { filtered.sort_by_key({ d => text(d,"id") }) }
-    let items = if start==0 && end==total { move filtered } else {
-        let slice = Vec.new<std.json.Value>()
-        for i in start..end { slice.push(filtered[i].clone()) }
-        slice
+    if paged {
+        index.sort_by_key({ pair => pair.0.clone() })
+        for i in start..end { items.push(device(rows.get(index[i].1),routes)?) }
     }
     obj([("source",string("rest")),("complete",.Bool(items.len()==total)),("total",num(total)),("nextOffset",if end<total { num(end) } else { .Null }),("devices",array(move items))])
 }
