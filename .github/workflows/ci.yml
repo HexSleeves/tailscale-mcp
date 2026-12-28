@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, t3/implement-full-tailscale-mcp]
+    branches: [main, feat/rust-server]
   workflow_dispatch:
 
 permissions:
@@ -21,8 +21,6 @@ concurrency:
 jobs:
   native:
     uses: ./.github/workflows/native.yml
-    with:
-      ref: ${{ github.sha }}
 
   rust:
     name: Rust server

@@ -1,10 +1,6 @@
 name: Native packages
 on:
   workflow_call:
-    inputs:
-      ref:
-        type: string
-        required: true
 
 permissions:
   contents: read
@@ -25,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ github.sha }}
       - run: cargo test --locked
       - run: cargo build --release --locked
       - uses: actions/setup-python@v6
