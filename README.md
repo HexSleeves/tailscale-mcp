@@ -403,6 +403,22 @@ bun audit
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the full development workflow, commit conventions, and release process.
 
+### Benchmark device reads
+
+On Linux with Node 22 or newer, pass one or more existing builds. The Node option takes a JavaScript entry point. The other options take compiled executables.
+
+```bash
+node scripts/benchmark.mjs --node dist/index.js --bun dist/server \
+  --rust /path/to/tailscale-mcp-server --blood /path/to/tailnet
+```
+
+The script starts each server with synthetic credentials and a loopback API. It runs three rounds in rotating order and prints one JSON line per server and workload. It checks device IDs, totals, pagination and upstream request counts.
+
+- `burst` measures 80 calls across eight clients with 25 devices and a 10 ms upstream delay. This short burst stays below the rate limit.
+- `page` and `full` each measure five sequential calls against 10,000 devices without added delay. The page requests 100 devices at offset 5,000.
+
+Each workload uses a fresh process. Latency ends when the client receives the response body. Throughput includes client validation. Idle and peak resident memory come from Linux `/proc` and cover the server process only.
+
 ---
 
 ## Contributing
