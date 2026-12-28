@@ -15,15 +15,15 @@ impl Log {
             matches!(level.as_str(), "debug" | "info" | "warn" | "error"),
             "Invalid log level"
         );
-        let file = if let Some(path) = env::var_os("MCP_SERVER_LOG_FILE").filter(|p| !p.is_empty())
-        {
+        let path = setting("MCP_SERVER_LOG_FILE", "");
+        let file = if path.is_empty() {
+            None
+        } else {
             let p = Path::new(&path);
             if let Some(parent) = p.parent().filter(|p| !p.as_os_str().is_empty()) {
                 fs::create_dir_all(parent)?
             }
             Some(File::options().create(true).append(true).open(p)?)
-        } else {
-            None
         };
         Ok(Self { level, file })
     }
@@ -43,7 +43,7 @@ pub fn redact(text: &str, secret: Option<&str>) -> String {
     use std::sync::LazyLock;
     static CREDENTIALS: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
-        r#"(?i)tskey-[\w-]+|bearer\s+\S+|--auth-?key(?:=|\s+)\S+|"?\b(?:api_?key|auth_?key|access_?token|client_?secret|authorization)"?\s*[:=]\s*(?:"[^"]*"|\S+)"#
+        r#"(?i)tskey-[\w-]+|bearer\s+\S+|--auth-?key(?:=|\s+)\S+|"?\b(?:api_?key|auth_?key|access_?token|client_?secret|authorization)"?\s*[:=]\s*(?:"[^"]*"|bearer\s+\S+|\S+)"#
     ).unwrap()
     });
     let mut safe = CREDENTIALS
@@ -55,7 +55,7 @@ pub fn redact(text: &str, secret: Option<&str>) -> String {
         "MCP_HTTP_BEARER_TOKEN",
     ]
     .into_iter()
-    .filter_map(|k| env::var(k).ok())
+    .map(|k| setting(k, ""))
     .chain(secret.map(str::to_owned))
     .filter(|s| !s.is_empty())
     .collect::<Vec<_>>();

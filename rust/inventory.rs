@@ -9,6 +9,16 @@ pub fn routes<'a>(v: &'a V, key: &str) -> Result<&'a [V]> {
         _ => bail!("Invalid {key}"),
     }
 }
+pub fn strings(v: &V, key: &str, alias: &str) -> Vec<V> {
+    [key, alias]
+        .iter()
+        .find_map(|k| v[*k].as_array())
+        .into_iter()
+        .flatten()
+        .filter(|item| item.is_string())
+        .cloned()
+        .collect()
+}
 fn device(v: &V) -> Result<V> {
     let first = |keys: &[&str], check: fn(&V) -> bool| {
         keys.iter().filter_map(|k| v.get(*k)).find(|x| check(x))
@@ -44,15 +54,7 @@ fn device(v: &V) -> Result<V> {
         ("enabledRoutes", "enabledRoutes"),
         ("advertisedRoutes", "advertisedRoutes"),
     ] {
-        d[key] = V::Array(
-            first(&[key, alias], V::is_array)
-                .and_then(V::as_array)
-                .into_iter()
-                .flatten()
-                .filter(|item| item.is_string())
-                .cloned()
-                .collect(),
-        );
+        d[key] = V::Array(strings(v, key, alias));
     }
     Ok(d)
 }

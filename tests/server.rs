@@ -24,11 +24,13 @@ async fn fixture(
         "{method} {path} {}",
         String::from_utf8_lossy(&body)
     ));
-    let device = json!({"id":"a","name":"web","tags":["tag:web"],"connectedToControl":false,"expires":"2000-01-01T00:00:00Z"});
+    let device = json!({"id":"a","name":"web","tags":[null,42,"tag:web"],"connectedToControl":false,"expires":"2000-01-01T00:00:00Z"});
     if path.ends_with("/acl/validate") && body.as_ref() == b"invalid" {
         return (
             axum::http::StatusCode::BAD_REQUEST,
-            Json(json!({"message":"line 3: undefined tag. Bearer fixture-token"})),
+            Json(
+                json!({"message":"line 3: undefined tag. Bearer fixture-token Authorization: Bearer unknown.token.value"}),
+            ),
         );
     }
     (
@@ -279,7 +281,11 @@ async fn rejected_writes_never_reach_tailscale() {
         )
         .await;
     let text = error["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("undefined tag") && !text.contains("fixture-token"));
+    assert!(
+        text.contains("undefined tag")
+            && !text.contains("fixture-token")
+            && !text.contains("unknown.token.value")
+    );
     let mut admin = Client::start("admin").await;
     for (name, op) in [
         ("manage_dns", "set_nameservers"),
@@ -307,6 +313,11 @@ async fn admin_dispatch_and_explicit_values() {
         r#"POST /api/v2/device/b/routes {"routes":["10.0.0.0/8"]}"#
     );
     for (name, args, path) in [
+        (
+            "manage_device_tags",
+            json!({"operation":"add_tags","deviceId":"a","tags":["tag:db"]}),
+            r#"POST /api/v2/device/a/tags {"tags":["tag:web","tag:db"]}"#,
+        ),
         (
             "manage_dns",
             json!({"operation":"set_preferences","magicDNS":false}),

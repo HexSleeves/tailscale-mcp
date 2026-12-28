@@ -46,7 +46,7 @@ fn hostname(value: &str) -> Option<String> {
     Some(host.to_ascii_lowercase())
 }
 pub async fn serve(server: Server, host: String, port: u16) -> Result<()> {
-    let token = env::var("MCP_HTTP_BEARER_TOKEN")?;
+    let token = setting("MCP_HTTP_BEARER_TOKEN", "");
     ensure!(token.len() >= 32, "HTTP bearer requires 32 characters");
     let expected = Arc::new(format!("Bearer {token}"));
     let hosts = Arc::new(

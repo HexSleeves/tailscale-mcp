@@ -237,10 +237,7 @@ impl Backend {
             }
             "manage_device_tags" | "preview_device_tags" => {
                 let path = dev()?;
-                let current = self.get(&path).await?["tags"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
+                let current = inventory::strings(&self.get(&path).await?, "tags", "Tags");
                 if op == "get_tags" {
                     json!({"tags":current})
                 } else {

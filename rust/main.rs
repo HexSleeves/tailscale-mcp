@@ -196,17 +196,47 @@ impl ServerHandler for Server {
         .into())
     }
 }
+static FILE_SETTINGS: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
+
+fn load_settings() -> Result<HashMap<String, String>> {
+    let explicit = env::var_os("DOTENV_CONFIG_PATH").filter(|s| !s.is_empty());
+    let path = explicit
+        .as_deref()
+        .unwrap_or_else(|| std::ffi::OsStr::new(".env"));
+    let mut settings = HashMap::new();
+    let entries = match dotenvy::from_path_iter(path) {
+        Ok(entries) => entries,
+        Err(dotenvy::Error::Io(e))
+            if explicit.is_none() && e.kind() == std::io::ErrorKind::NotFound =>
+        {
+            return Ok(settings);
+        }
+        Err(_) => bail!("Cannot open environment file"),
+    };
+    for entry in entries {
+        match entry {
+            Ok((key, value)) => {
+                settings.entry(key).or_insert(value);
+            }
+            Err(dotenvy::Error::LineParse(..)) if explicit.is_none() => {
+                eprintln!("Warning: skipped malformed .env entry")
+            }
+            Err(_) => bail!("Cannot load environment file"),
+        }
+    }
+    Ok(settings)
+}
 fn setting(key: &str, default: &str) -> String {
-    env::var(key).unwrap_or_else(|_| default.to_owned())
+    env::var(key)
+        .ok()
+        .or_else(|| FILE_SETTINGS.get()?.get(key).cloned())
+        .unwrap_or_else(|| default.to_owned())
 }
 #[tokio::main]
 async fn main() -> Result<()> {
-    if let Some(path) = env::var_os("DOTENV_CONFIG_PATH") {
-        dotenvy::from_path(path)
-            .map_err(|_| anyhow::anyhow!("Cannot load specified environment file"))?;
-    } else if std::path::Path::new(".env").is_file() {
-        let _ = dotenvy::from_path(".env");
-    }
+    FILE_SETTINGS
+        .set(load_settings()?)
+        .map_err(|_| anyhow::anyhow!("Configuration already loaded"))?;
     let mut mode = setting("MCP_TRANSPORT", "stdio");
     let mut host = setting("MCP_HTTP_BIND_HOST", "127.0.0.1");
     let mut port = setting("MCP_HTTP_PORT", "3000");
