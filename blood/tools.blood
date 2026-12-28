@@ -1,0 +1,277 @@
+namespace tailnet
+
+fn risk(name: str, op: str, action: str) -> u64 {
+    match name {
+        "connect_network" | "disconnect_network" => 2,
+        "device_action" => if action=="delete" || action=="deauthorize" { 2 } else { 1 },
+        "manage_routes" => 1,
+        "manage_keys" | "manage_exit_nodes" => if op=="list" { 0 } else { 2 },
+        "manage_dns" => if op.starts_with("get_") { 0 } else { 1 },
+        "manage_webhooks" => if op=="list" { 0 } else { 1 },
+        "manage_acl" | "manage_policy_file" => if op=="get" { 0 } else { 1 },
+        "manage_file_sharing" => if op=="get_status" { 0 } else { 1 },
+        "manage_device_tags" => if op=="get_tags" { 0 } else { 1 },
+        "list_devices" | "get_network_status" | "ping_peer" | "get_version" | "get_tailnet_info" |
+        "get_version_info" | "tailnet_health" | "diagnose_device" | "list_local_peers" |
+        "validate_policy" | "preview_device_tags" | "configuration_history" | "device_key_expiry" => 0,
+        _ => 3
+    }
+}
+
+fn normalize(schema: std.json.Value, args: std.json.Value) -> std.json.Value fails { Failure } {
+    let out = std.json.object()
+    for key in keys(field(schema,"properties")) {
+        let .Ok(value) = try args.get(key) else { continue }
+        match key {
+            "deviceId" | "webhookId" | "keyId" | "query" | "tag" | "os" | "target" => {
+                require(value.is_str(),"Expected text")?
+                out.push(key,string((value.as_str() ?? "").trim()))
+            }
+            "routes" | "tags" | "nameservers" | "searchPaths" => {
+                require(value.is_array(),"Expected array")?
+                let items = Vec.new<std.json.Value>()
+                for x in values(value) {
+                    require(x.is_str(),"Expected text")?
+                    items.push(string((x.as_str() ?? "").trim()))
+                }
+                out.push(key,array(move items))
+            }
+            _ => out.push(key,value)
+        }
+    }
+    let a = out.finish()
+    require(valid(schema,a),"Invalid or missing argument")?
+    a
+}
+
+fn target(s: str) -> str fails { Failure } {
+    require(s!="" && !s.starts_with("-"),"Invalid target")?
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        require(std.text.is_ascii_alnum(c) || c=='.' || c=='-' || c==':',"Invalid target")?
+    }
+    s.clone()
+}
+
+fn message(s: str) -> std.json.Value { obj([("message",string(s))]) }
+fn data(v: std.json.Value) -> std.json.Value { obj([("data",if v.is_null() { message("Operation completed") } else { v.clone() })]) }
+
+fn connect(a: std.json.Value) -> std.json.Value needs { std.sys.Env, std.sys.Process } fails { Failure } {
+    let args: Vec<str> = ["up"]
+    if field(a,"acceptRoutes")==.Bool(true) { args.push("--accept-routes") }
+    if field(a,"acceptDNS")==.Bool(true) { args.push("--accept-dns") }
+    for (k,flag) in [("loginServer","login-server"),("hostname","hostname"),("authKey","authkey")] {
+        let value = text(a,k)
+        if value!="" { require(value.trim()!="","Empty CLI option")?; args.push("--$flag=$value") }
+    }
+    let routes = Vec.new<str>()
+    for v in values(field(a,"advertiseRoutes")) {
+        let route = v.as_str() ?? ""
+        let parts = route.split_once("/") ?? fail Failure { message:"Invalid CIDR" }
+        let _ = std.sys.IpAddr.parse(parts.before) ?? fail Failure { message:"Invalid CIDR" }
+        let max: u64 = if parts.before.contains(":") { 128 } else { 32 }
+        require((std.num.parse_u64(parts.after) ?? 999) <= max,"Invalid CIDR")?
+        routes.push(route.clone())
+    }
+    if routes.len()>0 { args.push("--advertise-routes=${std.text.join(routes,",")}") }
+    let _ = cli(move args)?
+    message("Connected")
+}
+
+fn no_errors(v: std.json.Value) -> bool {
+    if !v.is_object() { return false }
+    if (try v.get("errors")) is .Ok(errs) { return errs.is_array() && errs.len()==0 }
+    true
+}
+
+fn policy_valid(v: std.json.Value) -> bool {
+    if !no_errors(v) { return false }
+    if (try v.get("message")) is .Ok(msg) && msg!=string("") { return false }
+    if (try v.get("data")) is .Ok(items) {
+        if !items.is_array() { return false }
+        for item in values(items) { if !no_errors(item) { return false } }
+    }
+    true
+}
+
+fn changed(current: Vec<std.json.Value>, proposed: Vec<std.json.Value>, add: bool) -> Vec<std.json.Value> {
+    let result = Vec.new<std.json.Value>()
+    for x in current { if add || !proposed.contains(x) { result.push(x.clone()) } }
+    if add { for x in proposed { if !result.contains(x) { result.push(x.clone()) } } }
+    result
+}
+
+fn route_list(v: std.json.Value, key: str) -> Vec<std.json.Value> fails { Failure } {
+    let routes = field(v,key)
+    let list = strings(routes)
+    require(v.is_object() && (routes.is_null() || (routes.is_array() && routes.len()==list.len())),"Invalid device routes")?
+    list
+}
+
+fn device_tool(mut b: Backend, name: str, a: std.json.Value, op: str, action: str) -> std.json.Value needs { http.Client, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let id = text(a,"deviceId")
+    let path = "device/${segment(id)?}"
+    if name=="device_action" {
+        match action {
+            "delete" => { let _ = api(mut b,.Delete,path,.Null)? }
+            "expire-key" => { let _ = api(mut b,.Post,"$path/expire",.Null)? }
+            "authorize" | "deauthorize" => { let _ = api(mut b,.Post,"$path/authorized",obj([("authorized",.Bool(action=="authorize"))]))? }
+            _ => fail Failure { message:"Unknown action" }
+        }
+        return message("Successfully performed $action on $id")
+    }
+    if name=="manage_routes" || name=="manage_exit_nodes" {
+        let routes = get(mut b,"$path/routes")?
+        let current = route_list(routes,"enabledRoutes")?
+        let update = changed(current,values(field(a,"routes")),action=="enable" || op=="advertise")
+        let _ = api(mut b,.Post,"$path/routes",obj([("routes",array(move update))]))?
+        let reply = message("Updated routes for $id")
+        return if name=="manage_routes" { reply } else { data(reply) }
+    }
+    let raw = get(mut b,path)?
+    if name=="diagnose_device" {
+        let d = device(raw,false)?
+        let routes = get(mut b,"$path/routes")?
+        let enabled = route_list(routes,"enabledRoutes")?
+        let advertised = route_list(routes,"advertisedRoutes")?
+        let pending = changed(advertised,enabled,false)
+        let findings = Vec.new<std.json.Value>()
+        if field(d,"online")==.Bool(false) { findings.push(string("Device reports offline")) }
+        if field(d,"authorized")==.Bool(false) { findings.push(string("Device needs authorization")) }
+        if pending.len()>0 { findings.push(string("Advertised routes are not enabled")) }
+        let out = std.json.object()
+        for k in keys(d) { out.push(k,field(d,k)) }
+        out.push("advertisedRoutes",array(move advertised))
+        out.push("enabledRoutes",array(move enabled))
+        return obj([("device",out.finish()),("pendingRoutes",array(move pending)),("findings",array(move findings))])
+    }
+    let current = strings(pick(raw,["tags","Tags"],"array"))
+    if op=="get_tags" { return data(obj([("tags",array(move current))])) }
+    let proposed = values(field(a,"tags"))
+    if name=="preview_device_tags" {
+        let unique = changed([],proposed,true)
+        let added = changed(unique,current,false)
+        let removed = changed(current,proposed,false)
+        return obj([("current",array(move current)),("added",array(move added)),("removed",array(move removed))])
+    }
+    let update = if op=="set_tags" { proposed } else { changed(current,proposed,op=="add_tags") }
+    let body = obj([("tags",array(move update))])
+    let _ = api(mut b,.Post,"$path/tags",body)?
+    data(body)
+}
+
+fn run(mut b: Backend, name: str, a: std.json.Value) -> std.json.Value needs { http.Client, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Failure } {
+    let op = text(a,"operation")
+    let action = text(a,"action")
+    require(b.risk >= risk(name,op,action),"Tool risk level denied")?
+    let tail = b.tail.clone()
+    match name {
+        "get_version_info" => obj([("message",string("tailscale-mcp-server")),("version",string("2.0.0"))]),
+        "list_devices" => {
+            let full = field(a,"includeRoutes")==.Bool(true)
+            page(devices(mut b,full,full)?,a)
+        }
+        "get_tailnet_info" => obj([("tailnet",summary(mut b)?)]),
+        "configuration_history" => history(mut b,a)?,
+        "device_key_expiry" => expiry(devices(mut b,true,true)?,a),
+        "tailnet_health" => {
+            let ds = devices(mut b,true,true)?
+            let online: u64 = 0
+            let offline: u64 = 0
+            let denied: u64 = 0
+            for d in ds {
+                if field(d,"online")==.Bool(true) { online += 1 }
+                if field(d,"online")==.Bool(false) { offline += 1 }
+                if field(d,"authorized")==.Bool(false) { denied += 1 }
+            }
+            obj([("total",num(ds.len())),("online",num(online)),("offline",num(offline)),("unknown",num(ds.len()-online-offline)),("unauthorized",num(denied))])
+        }
+        "get_network_status" | "list_local_peers" => {
+            let status = parse(cli(["status","--json"])?)?
+            if name=="get_network_status" { return obj([("status",status)]) }
+            let peers = field(status,"Peer")
+            let ds = Vec.new<std.json.Value>()
+            for k in keys(peers) { ds.push(device(field(peers,k),true)?) }
+            obj([("source",string("cli")),("complete",.Bool(false)),("devices",array(move ds))])
+        }
+        "ping_peer" => message(cli(["ping","--c=${number(a,"count",4)}","--timeout=1s",target(text(a,"target"))?])?),
+        "connect_network" => connect(a)?,
+        "disconnect_network" => message(cli(["down"])?),
+        "get_version" => {
+            match try cli(["version"]) {
+                .Ok(s) => message(s),
+                .Err(e) => {
+                    if e.message=="CLI unavailable" { return message(r#"{"version":"Tailscale API v2","cliAvailable":false}"#) }
+                    fail e
+                }
+            }
+        }
+        "manage_acl" | "manage_policy_file" | "validate_policy" => {
+            let path = "$tail/acl"
+            if op=="get" { return data(get(mut b,path)?) }
+            let policy = if name=="manage_acl" { field(a,"aclConfig").encode() } else { text(a,"policy") }
+            require(policy.trim()!="","Missing policy")?
+            if name!="validate_policy" && op=="update" {
+                let _ = api(mut b,.Post,path,string(policy))?
+                return data(message("Policy updated"))
+            }
+            let result = api(mut b,.Post,"$path/validate",string(policy))?
+            let details = if result.is_null() { obj([]) } else { result }
+            if name=="validate_policy" { return obj([("valid",.Bool(policy_valid(details))),("details",details)]) }
+            data(details)
+        }
+        "manage_dns" => {
+            let parts = op.split_once("_") ?? fail Failure { message:"Invalid DNS operation" }
+            let path = "$tail/dns/${parts.after}"
+            if parts.before=="get" { return data(get(mut b,path)?) }
+            let (input,output) = match parts.after {
+                "preferences" => ("magicDNS","magicDNS"), "nameservers" => ("nameservers","dns"),
+                "searchpaths" => ("searchPaths","searchPaths"), _ => fail Failure { message:"Invalid DNS operation" }
+            }
+            data(api(mut b,.Post,path,obj([(output,field(a,input))]))?)
+        }
+        "manage_file_sharing" => {
+            let path = "$tail/settings"
+            if op=="get_status" { return data(get(mut b,path)?) }
+            data(api(mut b,.Post,path,obj([("fileSharing",.Bool(op=="enable"))]))?)
+        }
+        "manage_keys" | "manage_webhooks" => {
+            let key = name=="manage_keys"
+            let path = if key { "$tail/keys" } else { "$tail/webhooks" }
+            if op=="list" { return data(get(mut b,path)?) }
+            if op=="create" { return data(api(mut b,.Post,path,field(a,if key { "keyConfig" } else { "config" }))?) }
+            let id = segment(text(a,if key { "keyId" } else { "webhookId" }))?
+            if op=="test" { return data(api(mut b,.Post,"webhooks/$id/test",.Null)?) }
+            require(op=="delete","Unknown operation")?
+            data(api(mut b,.Delete,if key { "$path/$id" } else { "webhooks/$id" },.Null)?)
+        }
+        "manage_exit_nodes" => {
+            if op=="list" {
+                let ds = Vec.new<std.json.Value>()
+                for d in devices(mut b,true,true)? {
+                    let rs = values(field(d,"advertisedRoutes"))
+                    if rs.contains(string("0.0.0.0/0")) || rs.contains(string("::/0")) { ds.push(d.clone()) }
+                }
+                return data(array(move ds))
+            }
+            if op=="set" || op=="clear" {
+                let node = if op=="clear" { "" } else { target(text(a,"deviceId"))? }
+                return data(message(cli(["set","--exit-node=$node"])?))
+            }
+            device_tool(mut b,name,a,op,action)?
+        }
+        _ => device_tool(mut b,name,a,op,action)?
+    }
+}
+
+fn tool(mut b: Backend, name: str, raw: str) -> str needs { http.Client, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Failure } {
+    for i in 0..b.specs.len() {
+        if b.specs[i].name == name {
+            let args = normalize(b.specs[i].input_schema,parse(raw)?)?
+            let result = run(mut b,name,args)?
+            require(valid(b.specs[i].output_schema,result),"Unexpected upstream result")?
+            return result.encode()
+        }
+    }
+    fail Failure { message:"Unknown tool" }
+}

@@ -1,0 +1,32 @@
+# Tailscale MCP in Blood
+
+This standalone package implements all 25 tools, three resources, the device URI template and both prompts. The server uses Blood for MCP, HTTP, TLS, API authentication, CLI execution, validation and permissions. It embeds its catalog in `catalog.blood`.
+
+**Experimental only.** [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) ships unaudited TLS and cryptography. Use local fixtures for testing. Avoid production credentials.
+
+## Build and test
+
+From this directory, with Blood 0.0.25 and Clang 16 or newer on Linux x86-64, run
+
+```sh
+blood pkg fetch
+blood check
+blood lint
+blood test
+blood --frozen build -o tailnet
+./tailnet --help
+```
+
+The build uses Blood, Clang and the dependencies pinned in `package.lock`. It requires no Rust toolchain. The resulting executable can run from any directory.
+
+## Configuration
+
+Pass settings through the process environment. The executable does not read dotenv files or write a log file.
+
+- Supply either `TAILSCALE_API_KEY` or both `TAILSCALE_OAUTH_CLIENT_ID` and `TAILSCALE_OAUTH_CLIENT_SECRET`. The OAuth pair takes precedence.
+- `TAILSCALE_TAILNET` defaults to `-`. The default API base is `https://api.tailscale.com`. For a mock server set `TAILSCALE_API_BASE_URL` to a loopback URL. Cleartext HTTP is restricted to loopback.
+- `TAILSCALE_ALLOWED_TOOL_RISK` defaults to `read`. Higher levels are `write` and `admin`. Local tools invoke `tailscale` or the executable configured in `TAILSCALE_CLI_PATH`. CLI output is limited to 16 MiB. `TAILSCALE_HTTP_TIMEOUT_MS` and `TAILSCALE_CLI_TIMEOUT_MS` each default to 30000.
+- Use `--stdio` (default) or `--http`. HTTP defaults to IPv4 loopback on port 3000. Configure with `--host`, `--port`, `MCP_TRANSPORT`, `MCP_HTTP_BIND_HOST` and `MCP_HTTP_PORT`. Use `--healthcheck` for the local health endpoint.
+- HTTP requires a separate `MCP_HTTP_BEARER_TOKEN` of at least 32 bytes. `MCP_ALLOWED_HOSTS` adds comma-separated hostnames. `MCP_ALLOWED_ORIGINS` allows exact browser origins. The server accepts JSON POSTs at `/mcp` and serves `GET /health` without authentication.
+
+Calls run serially. Cancellation cannot interrupt an active call. The HTTP limit of 120 requests per minute is shared across clients. Schema validation covers the keywords used in the embedded catalog.

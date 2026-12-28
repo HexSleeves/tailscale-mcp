@@ -1,0 +1,57 @@
+namespace tailnet
+
+test "legacy handshake and modern metadata use independent sessions" {
+    let raw = r#"{"version":"1","tools":{"tools":[]},"resources":{"resources":[]},"templates":{"resourceTemplates":[]},"prompts":{"prompts":[]}}"#
+    let base = session(raw)?
+    let client = base.clone()
+    let _ = client.feed(r#"{"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"test","version":"1"},"capabilities":{}}}"#)
+    assert client.phase() is .Initializing
+    assert base.phase() is .Uninitialized
+    assert client.has_outbound()
+    assert !base.has_outbound()
+}
+
+test "read metadata only from the request envelope" {
+    let body = r#"{"method":"tools/call","params":{"arguments":{"method":"initialize"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#
+    assert method_name(body)? == "tools/call"
+    assert protocol(body)? == "2026-07-28"
+}
+
+test "the complete catalog has an explicit risk classification" {
+    let registry = std.json.decode<Registry>(catalog())?
+    assert registry.tools.tools.len() == 25
+    assert registry.resources.resources.len() == 3
+    assert registry.templates.resource_templates.len() == 1
+    assert registry.prompts.prompts.len() == 2
+    for spec in registry.tools.tools { assert risk(spec.name,"","") <= 2 }
+    assert risk("unknown","","") > 2
+    assert risk("device_action","","delete") == 2
+    assert risk("manage_dns","set_preferences","") == 1
+    assert risk("manage_dns","get_preferences","") == 0
+}
+
+test "conditional schema requirements preserve false and reject omitted arguments" {
+    let registry = std.json.decode<Registry>(catalog())?
+    for spec in registry.tools.tools {
+        if spec.name=="manage_dns" {
+            let missing = parse(r#"{"operation":"set_preferences"}"#)?
+            assert !valid(spec.input_schema,missing)
+            let input = parse(r#"{"operation":"set_preferences","magicDNS":false,"extra":true}"#)?
+            let args = normalize(spec.input_schema,input)?
+            assert field(args,"magicDNS")==.Bool(false)
+            assert field(args,"extra").is_null()
+        }
+    }
+}
+
+test "untrusted identifiers stay in their own URL segment" {
+    assert (try segment("..")) is .Err(_)
+    assert segment("a/b")? == "a%2Fb"
+    assert (try target("--help")) is .Err(_)
+}
+
+test "diagnostics keep credentials and command arguments private" {
+    assert diagnostic("invalid hostname --authkey=sample",["--authkey=sample"])=="invalid hostname"
+    assert diagnostic("invalid token: sample",[])=="invalid"
+    assert !diagnostic("denied sample",["sample"]).contains("sample")
+}

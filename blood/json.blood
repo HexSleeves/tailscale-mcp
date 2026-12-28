@@ -1,0 +1,79 @@
+namespace tailnet
+
+fn field(v: std.json.Value, k: str) -> std.json.Value { v.get(k) ?? .Null }
+fn text(v: std.json.Value, k: str) -> str { field(v,k).as_str() ?? "" }
+fn number(v: std.json.Value, k: str, fallback: u64) -> u64 { field(v,k).as_u64() ?? fallback }
+fn string(s: str) -> std.json.Value { .Str(s.clone()) }
+fn num(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+fn obj(move pairs: Vec<(str,std.json.Value)>) -> std.json.Value {
+    let b = std.json.object()
+    for (k,v) in move pairs { b.push(k,v) }
+    b.finish()
+}
+fn array(move items: Vec<std.json.Value>) -> std.json.Value { let b = std.buf.new<std.json.Value>(); for x in move items { b.push(move x) }; .List(b) }
+fn values(v: std.json.Value) -> Vec<std.json.Value> {
+    let out = Vec.new<std.json.Value>()
+    for i in 0..v.len() { if (try v.at(i)) is .Ok(x) { out.push(move x) } }
+    out
+}
+fn keys(v: std.json.Value) -> Vec<str> {
+    let out = Vec.new<str>()
+    if v is .Object { keys: names, .. } {
+        for i in 0..names.len() { out.push(names.get(i).clone()) }
+    }
+    out
+}
+fn parse(s: str) -> std.json.Value fails { Failure } {
+    std.json.Value.parse(s) ?? fail Failure { message: "Invalid JSON" }
+}
+fn require(ok: bool, message: str) fails { Failure } {
+    if !ok { fail Failure { message: message.clone() } }
+}
+fn valid(schema: std.json.Value, v: std.json.Value) -> bool {
+    let kind = text(schema,"type")
+    if kind == "string" {
+        let .Some(s) = v.as_str() else { return false }
+        if s.len() < number(schema,"minLength",0) { return false }
+        let pattern = text(schema,"pattern")
+        if pattern.starts_with("^tag:") {
+            if !s.starts_with("tag:") || s.len() < 5 || !std.text.is_ascii_alpha(s.byte(4)) { return false }
+            for i in 5..s.len() {
+                let b = s.byte(i)
+                if !std.text.is_ascii_alnum(b) && b != '-' { return false }
+            }
+        } else if pattern != "" && (try std.time.parse_rfc3339(s)) is .Err(_) { return false }
+    }
+    if kind == "integer" {
+        let .Some(n) = v.as_u64() else { return false }
+        if n < number(schema,"minimum",0) || n > number(schema,"maximum",std.u64.MAX) { return false }
+    }
+    if kind == "boolean" && !v.is_bool() { return false }
+    if kind == "null" && !v.is_null() { return false }
+    if kind == "array" {
+        if !v.is_array() || v.len() < number(schema,"minItems",0) { return false }
+        let item = field(schema,"items")
+        for x in values(v) { if !valid(item,x) { return false } }
+    }
+    if kind == "object" && !v.is_object() { return false }
+    let props = field(schema,"properties")
+    for name in values(field(schema,"required")) {
+        if (try v.get(name.as_str() ?? "")) is .Err(_) { return false }
+    }
+    if props.is_object() {
+        for k in keys(v) {
+            if (try props.get(k)) is .Ok(child) {
+                if !valid(child,field(v,k)) { return false }
+            } else if field(schema,"additionalProperties") == .Bool(false) { return false }
+        }
+    }
+    if (try schema.get("const")) is .Ok(c) && c != v { return false }
+    if field(schema,"enum").is_array() && !values(field(schema,"enum")).contains(v) { return false }
+    for rule in values(field(schema,"allOf")) {
+        if valid(field(rule,"if"),v) && !valid(field(rule,"then"),v) { return false }
+    }
+    if field(schema,"anyOf").is_array() {
+        for rule in values(field(schema,"anyOf")) { if valid(rule,v) { return true } }
+        return false
+    }
+    true
+}

@@ -1,0 +1,150 @@
+namespace tailnet
+
+fn strings(v: std.json.Value) -> Vec<std.json.Value> {
+    let out = Vec.new<std.json.Value>()
+    for x in values(v) { if x.is_str() { out.push(x.clone()) } }
+    out
+}
+
+fn pick(v: std.json.Value, names: Vec<str>, kind: str) -> std.json.Value {
+    for name in names {
+        let x = field(v,name)
+        if (kind == "str" && x.is_str()) || (kind == "bool" && x.is_bool()) || (kind == "array" && x.is_array()) { return x }
+    }
+    .Null
+}
+
+fn device(v: std.json.Value, routes: bool) -> std.json.Value fails { Failure } {
+    let id = pick(v,["id","ID","name","HostName"],"str")
+    require(id.is_str(),"Missing device identifier")?
+    let d = std.json.object()
+    d.push("id",id)
+    d.push("name",string(pick(v,["name","HostName","hostname"],"str").as_str() ?? ""))
+    for (key,alias) in [("hostname","HostName"),("os","OS"),("lastSeen","LastSeen"),("expires","expires"),("online","connectedToControl"),("authorized","authorized"),("keyExpiryDisabled","keyExpiryDisabled")] {
+        let x = if key == "online" { pick(v,["connectedToControl","online","Online"],"bool") }
+            else if key == "authorized" || key == "keyExpiryDisabled" { pick(v,[key.clone()],"bool") }
+            else { pick(v,[key.clone(),alias.clone()],"str") }
+        if !x.is_null() { d.push(key,x) }
+    }
+    for (key,alias) in [("addresses","TailscaleIPs"),("tags","Tags"),("enabledRoutes","enabledRoutes"),("advertisedRoutes","advertisedRoutes")] {
+        if routes || !key.ends_with("Routes") {
+            d.push(key,array(strings(pick(v,[key.clone(),alias.clone()],"array"))))
+        }
+    }
+    d.finish()
+}
+
+priv fn devices(mut b: Backend, full: bool, routes: bool) -> Vec<std.json.Value> needs { http.Client, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let path = if full { "${b.tail}/devices?fields=all" } else { "${b.tail}/devices" }
+    let list = field(get(mut b,path)?,"devices")
+    require(list.is_array(),"Invalid inventory")?
+    let out = Vec.new<std.json.Value>()
+    for d in values(list) { out.push(device(d,routes)?) }
+    out
+}
+
+fn matches(d: std.json.Value, a: std.json.Value) -> bool {
+    let online = field(d,"online")
+    if field(a,"includeOffline") == .Bool(false) && online == .Bool(false) { return false }
+    if field(a,"online").is_bool() && field(a,"online") != online { return false }
+    if text(a,"os") != "" && text(a,"os").lower() != text(d,"os").lower() { return false }
+    if text(a,"tag") != "" && !values(field(d,"tags")).contains(field(a,"tag")) { return false }
+    let q = text(a,"query").lower()
+    if q == "" { return true }
+    for k in ["name","id","hostname"] { if text(d,k).lower().contains(q) { return true } }
+    for k in ["addresses","tags"] {
+        for x in values(field(d,k)) { if (x.as_str() ?? "").lower().contains(q) { return true } }
+    }
+    false
+}
+
+fn page(ds: Vec<std.json.Value>, a: std.json.Value) -> std.json.Value {
+    let filtered = Vec.new<std.json.Value>()
+    for d in ds { if matches(d,a) { filtered.push(d.clone()) } }
+    let total = filtered.len()
+    let start = std.num.min<u64>(total,number(a,"offset",0))
+    let end = std.num.min<u64>(total,start+number(a,"limit",total))
+    if start != 0 || field(a,"limit").is_number() { filtered.sort_by_key({ d => text(d,"id") }) }
+    let items = Vec.new<std.json.Value>()
+    for i in start..end { items.push(filtered[i].clone()) }
+    obj([("source",string("rest")),("complete",.Bool(items.len()==total)),("total",num(total)),("nextOffset",if end<total { num(end) } else { .Null }),("devices",array(move items))])
+}
+
+fn summary(mut b: Backend) -> std.json.Value needs { http.Client, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let path = "${b.tail}/settings"
+    let settings = get(mut b,path) ?? std.json.Value.Null
+    let complete = settings.is_object()
+    let out = std.json.object()
+    out.push("source",string("rest"))
+    out.push("complete",.Bool(complete))
+    out.push("unavailable",if complete { array([]) } else { array([string("settings")]) })
+    out.push("devices",array(devices(mut b,false,true)?))
+    for k in ["name","organization","dns","fileSharing","networkLockEnabled","magicDNSEnabled"] {
+        let x = field(settings,k)
+        let ok = match k { "name" | "organization" => x.is_str(), "dns" => !x.is_null(), _ => x.is_bool() }
+        if ok { out.push(if k=="magicDNSEnabled" { "magicDNS" } else { k },x) }
+    }
+    out.finish()
+}
+
+fn resource(mut b: Backend, uri: str) -> str needs { http.Client, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let path = "${b.tail}/acl"
+    match uri {
+        "tailscale://tailnet/summary" => summary(mut b)?.encode(),
+        "tailscale://devices" => obj([("devices",array(devices(mut b,false,true)?)),("source",string("rest")),("complete",.Bool(true))]).encode(),
+        "tailscale://acl/current" => get(mut b,path)?.as_str() ?? "",
+        _ => {
+            let id = segment(uri.strip_prefix("tailscale://devices/") ?? "")?
+            obj([("device",device(get(mut b,"device/$id")?,true)?)]).encode()
+        }
+    }
+}
+
+fn retain(v: std.json.Value, names: Vec<str>) -> std.json.Value {
+    let out = std.json.object()
+    for k in names { if (try v.get(k)) is .Ok(x) { out.push(k,x) } }
+    out.finish()
+}
+
+fn history(mut b: Backend, a: std.json.Value) -> std.json.Value needs { http.Client, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let start = text(a,"start")
+    let end = text(a,"end")
+    let from = std.time.parse_rfc3339(start) ?? fail Failure { message:"Invalid start" }
+    let until = std.time.parse_rfc3339(end) ?? fail Failure { message:"Invalid end" }
+    require(until.ns > from.ns && from.ns >= until.ns.saturating_sub(86400000000000),"Expected a positive interval up to one day")?
+    let path = "${b.tail}/logging/configuration?start=${encode(start)}&end=${encode(end)}"
+    let logs = field(get(mut b,path)?,"logs")
+    require(logs.is_array(),"Invalid audit events")?
+    let events = Vec.new<std.json.Value>()
+    let total = logs.len()
+    for i in total.saturating_sub(number(a,"limit",50))..total {
+        let event = logs.at(i) ?? std.json.Value.Null
+        require(event.is_object(),"Invalid audit event")?
+        let out = std.json.object()
+        for k in ["action","eventTime","actor","target"] {
+            if (try event.get(k)) is .Ok(x) {
+                if (k=="actor" || k=="target") && x.is_object() { out.push(k,retain(x,["id","type","displayName","name","property"])) }
+                else { out.push(k,x) }
+            }
+        }
+        events.push(out.finish())
+    }
+    obj([("events",array(move events)),("total",num(total))])
+}
+
+fn expiry(ds: Vec<std.json.Value>, a: std.json.Value) -> std.json.Value needs { std.sys.Clock } {
+    let now = std.time.wall_ns()
+    let cutoff = now + number(a,"days",30).to_i64()*86400000000000
+    let disabled: u64 = 0
+    let unknown: u64 = 0
+    let rows = Vec.new<(i64,std.json.Value)>()
+    for d in ds {
+        if field(d,"keyExpiryDisabled")==.Bool(true) { disabled += 1; continue }
+        let .Ok(t) = try std.time.parse_rfc3339(text(d,"expires")) else { unknown += 1; continue }
+        if t.ns <= cutoff { rows.push((t.ns,obj([("deviceId",field(d,"id")),("expires",field(d,"expires")),("expired",.Bool(t.ns<=now))]))) }
+    }
+    rows.sort_by_key({ row => row.0 })
+    let items = Vec.new<std.json.Value>()
+    for (_,item) in move rows { items.push(move item) }
+    obj([("keys",array(move items)),("disabled",num(disabled)),("unknown",num(unknown))])
+}
