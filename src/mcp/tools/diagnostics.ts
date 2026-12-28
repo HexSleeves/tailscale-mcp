@@ -21,6 +21,14 @@ const event = z.object({
 });
 const day = 86400000;
 const dayNanos = 86_400_000_000_000n;
+// epochNanos keeps nine fraction digits; longer input would be checked
+// against a truncated value but sent upstream in full.
+const timestamp = z.iso
+  .datetime({ offset: true })
+  .regex(
+    /^[^.]*(\.\d{1,9}(?!\d))?[^.]*$/,
+    "Use at most nine fractional digits",
+  );
 
 export function registerDiagnostics(
   server: ServerWithTools,
@@ -181,8 +189,8 @@ export function registerDiagnostics(
     "configuration_history",
     "Read recent configuration audit events in an inclusive RFC3339 window of up to one day.",
     z.object({
-      start: z.iso.datetime({ offset: true }),
-      end: z.iso.datetime({ offset: true }),
+      start: timestamp,
+      end: timestamp,
       limit: z.int().min(1).max(500).default(50),
     }),
     z.object({ events: z.array(event), total: count }),
@@ -263,6 +271,6 @@ function firstToken(hujson: string): string | undefined {
 function epochNanos(timestamp: string): bigint {
   const fraction = /\.(\d+)/.exec(timestamp);
   const whole = fraction ? timestamp.replace(fraction[0], "") : timestamp;
-  const nanos = (fraction?.[1] ?? "").padEnd(9, "0").slice(0, 9);
+  const nanos = (fraction?.[1] ?? "").padEnd(9, "0");
   return BigInt(Date.parse(whole)) * 1_000_000n + BigInt(nanos);
 }

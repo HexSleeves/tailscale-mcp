@@ -148,9 +148,18 @@ test("answers CORS preflights for allowed origins without a token", async () => 
   });
   expect(preflight.status).toBe(204);
   expect(preflight.headers["access-control-allow-origin"]).toBe(origin);
-  expect(String(preflight.headers["access-control-allow-headers"])).toContain(
-    "Authorization",
-  );
+  const allowed = String(preflight.headers["access-control-allow-headers"])
+    .split(",")
+    .map((h) => h.trim().toLowerCase());
+  for (const header of [
+    "authorization",
+    "content-type",
+    "accept",
+    "mcp-protocol-version",
+    "mcp-method",
+    "mcp-name",
+  ])
+    expect(allowed).toContain(header);
   expect(
     await send("OPTIONS", "/mcp", "localhost", {
       origin: "https://other.ts.net",

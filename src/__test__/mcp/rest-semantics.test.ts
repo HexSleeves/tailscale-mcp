@@ -184,6 +184,16 @@ test("configuration_history compares interval bounds at nanosecond precision", a
       ["2026-01-01T00:00:00.000002Z", "2026-01-01T00:00:00.000002Z", true],
       ["2026-01-01T00:00:00.000001Z", "2026-01-02T00:00:00.000001Z", false],
       ["2026-01-01T00:00:00.000001Z", "2026-01-02T00:00:00.000002Z", true],
+      [
+        "2026-01-01T00:00:00.000000001Z",
+        "2026-01-02T00:00:00.000000001Z",
+        false,
+      ],
+      [
+        "2026-01-01T00:00:00.0000000001Z",
+        "2026-01-01T00:00:00.0000000002Z",
+        true,
+      ],
     ] as const) {
       const result = await client.callTool({
         name: "configuration_history",
@@ -191,7 +201,7 @@ test("configuration_history compares interval bounds at nanosecond precision", a
       });
       expect(result.isError === true, `${start} ${end}`).toBe(isError);
     }
-    expect(logs).toHaveBeenCalledTimes(2);
+    expect(logs).toHaveBeenCalledTimes(3);
   } finally {
     await close();
   }

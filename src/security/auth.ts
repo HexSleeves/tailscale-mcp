@@ -91,7 +91,7 @@ export function createHttpAuthMiddleware(config: AppConfig) {
       res.setHeader("Access-Control-Allow-Methods", "POST");
       res.setHeader(
         "Access-Control-Allow-Headers",
-        "Authorization, Content-Type, Accept, Mcp-Protocol-Version, Mcp-Session-Id, Last-Event-ID",
+        "Authorization, Content-Type, Accept, Mcp-Protocol-Version, Mcp-Method, Mcp-Name, Mcp-Session-Id, Last-Event-ID",
       );
       res.setHeader("Access-Control-Max-Age", "600");
       res.status(204).end();
