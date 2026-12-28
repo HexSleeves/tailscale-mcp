@@ -1,0 +1,238 @@
+mod api;
+mod http;
+mod inventory;
+mod log;
+mod tools;
+use anyhow::{Context, Result, bail, ensure};
+use api::Backend;
+use rmcp::{
+    ErrorData, ServerHandler, ServiceExt,
+    model::*,
+    service::{RequestContext, RoleServer},
+};
+use serde_json::{Value as V, json};
+use std::{collections::HashMap, env, sync::Arc};
+
+type Req = RequestContext<RoleServer>;
+type Rpc<T> = Result<T, ErrorData>;
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+struct Contract {
+    fields: Vec<String>,
+    input: jsonschema::Validator,
+    output: jsonschema::Validator,
+}
+#[derive(Clone)]
+struct Server {
+    backend: Arc<Backend>,
+    log: Arc<log::Log>,
+    tools: Arc<ListToolsResult>,
+    contracts: Arc<HashMap<String, Contract>>,
+}
+
+impl Server {
+    fn new() -> Result<Self> {
+        let catalog = include_str!("tools.json");
+        let specs: V = serde_json::from_str(catalog)?;
+        let mut contracts = HashMap::new();
+        for tool in specs["tools"].as_array().unwrap() {
+            let compile =
+                |schema: &V| jsonschema::validator_for(schema).map_err(|e| anyhow::anyhow!("{e}"));
+            contracts.insert(
+                tool["name"].as_str().unwrap().to_owned(),
+                Contract {
+                    fields: tool["inputSchema"]["properties"]
+                        .as_object()
+                        .unwrap()
+                        .keys()
+                        .cloned()
+                        .collect(),
+                    input: compile(&tool["inputSchema"])?,
+                    output: compile(&tool["outputSchema"])?,
+                },
+            );
+        }
+        Ok(Self {
+            backend: Arc::new(Backend::new()?),
+            log: Arc::new(log::Log::new()?),
+            tools: Arc::new(serde_json::from_str(catalog)?),
+            contracts: Arc::new(contracts),
+        })
+    }
+}
+fn invalid(msg: impl ToString) -> ErrorData {
+    ErrorData::invalid_params(msg.to_string(), None)
+}
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_prompts()
+                .build(),
+        )
+        .with_server_info(Implementation::new("tailscale-mcp-server", VERSION))
+    }
+    async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: Req) -> Rpc<ListToolsResult> {
+        Ok((*self.tools).clone())
+    }
+    async fn call_tool(&self, r: CallToolRequestParams, ctx: Req) -> Rpc<CallToolResponse> {
+        let c = self
+            .contracts
+            .get(r.name.as_ref())
+            .ok_or_else(|| invalid("Unknown tool"))?;
+        let mut args = r.arguments.unwrap_or_default();
+        args.retain(|k, _| c.fields.contains(k));
+        let mut a = V::Object(args);
+        for key in [
+            "deviceId",
+            "webhookId",
+            "keyId",
+            "query",
+            "tag",
+            "os",
+            "target",
+        ] {
+            if let Some(V::String(s)) = a.get_mut(key) {
+                *s = s.trim().to_owned();
+            }
+        }
+        for key in ["nameservers", "searchPaths", "routes", "tags"] {
+            if let Some(V::Array(items)) = a.get_mut(key) {
+                for item in items {
+                    if let V::String(s) = item {
+                        *s = s.trim().to_owned();
+                    }
+                }
+            }
+        }
+        let run = async {
+            if let Err(e) = c.input.validate(&a) {
+                bail!("Invalid or missing argument at {}", e.instance_path())
+            }
+            let value = self.backend.call(&r.name, &a).await?;
+            ensure!(c.output.is_valid(&value), "Unexpected upstream result");
+            Ok::<_, anyhow::Error>(value)
+        };
+        let result = tokio::select! {_ = ctx.ct.cancelled()=>Err(anyhow::anyhow!("Cancelled")),result=run=>result};
+        self.log.tool(&r.name, result.is_ok());
+        Ok(match result {
+            Ok(v) => CallToolResult::structured(v),
+            Err(e) => CallToolResult::error(vec![ContentBlock::text(e.to_string())]),
+        }
+        .into())
+    }
+    async fn list_resources(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: Req,
+    ) -> Rpc<ListResourcesResult> {
+        Ok(serde_json::from_str(include_str!("resources.json")).unwrap())
+    }
+    async fn list_resource_templates(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: Req,
+    ) -> Rpc<ListResourceTemplatesResult> {
+        Ok(serde_json::from_str(include_str!("resources-templates.json")).unwrap())
+    }
+    async fn read_resource(
+        &self,
+        r: ReadResourceRequestParams,
+        _: Req,
+    ) -> Rpc<ReadResourceResponse> {
+        let uri = r.uri.as_str();
+        let v = self
+            .backend
+            .resource(uri)
+            .await
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        let (mime, text) = if uri == "tailscale://acl/current" {
+            (
+                "application/hujson",
+                v.as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| v.to_string()),
+            )
+        } else {
+            ("application/json", v.to_string())
+        };
+        Ok(serde_json::from_value::<ReadResourceResult>(
+            json!({"contents":[{"uri":uri,"mimeType":mime,"text":text}]}),
+        )
+        .map_err(invalid)?
+        .into())
+    }
+    async fn list_prompts(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: Req,
+    ) -> Rpc<ListPromptsResult> {
+        Ok(serde_json::from_str(include_str!("prompts.json")).unwrap())
+    }
+    async fn get_prompt(&self, r: GetPromptRequestParams, _: Req) -> Rpc<GetPromptResponse> {
+        let args = V::Object(r.arguments.unwrap_or_default());
+        let arg = |k: &str| args[k].as_str().unwrap_or("unspecified");
+        let text = match r.name.as_str() {
+            "diagnose_tailnet_connectivity" => format!(
+                "Diagnose Tailscale connectivity using read-only tools only. Source: {}. Target: {}.",
+                arg("sourceDevice"),
+                arg("targetDevice")
+            ),
+            "review_acl_change" => format!(
+                "Review this Tailscale ACL/policy change for correctness, least privilege, tests, SSH exposure, tag ownership, and device posture impact. Goal: {}.\n\n{}",
+                arg("goal"),
+                args["proposedPolicy"]
+                    .as_str()
+                    .ok_or_else(|| invalid("Missing proposedPolicy"))?
+            ),
+            _ => return Err(invalid("Unknown prompt")),
+        };
+        Ok(serde_json::from_value::<GetPromptResult>(
+            json!({"messages":[{"role":"user","content":{"type":"text","text":text}}]}),
+        )
+        .map_err(invalid)?
+        .into())
+    }
+}
+fn setting(key: &str, default: &str) -> String {
+    env::var(key).unwrap_or_else(|_| default.to_owned())
+}
+#[tokio::main]
+async fn main() -> Result<()> {
+    if let Some(path) = env::var_os("DOTENV_CONFIG_PATH") {
+        dotenvy::from_path(path).context("Cannot load specified environment file")?;
+    } else if std::path::Path::new(".env").is_file() {
+        dotenvy::from_path(".env").context("Cannot load .env")?;
+    }
+    let mut mode = setting("MCP_TRANSPORT", "stdio");
+    let mut host = setting("MCP_HTTP_BIND_HOST", "127.0.0.1");
+    let mut port = setting("MCP_HTTP_PORT", "3000");
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--stdio" => mode = "stdio".into(),
+            "--http" => mode = "http".into(),
+            "--host" => host = args.next().context("--host requires a value")?,
+            "--port" => port = args.next().context("--port requires a value")?,
+            "--help" | "-h" => {
+                eprintln!("tailscale-mcp-server [--stdio | --http --host 127.0.0.1 --port 3000]");
+                return Ok(());
+            }
+            _ => bail!("Unknown command line option"),
+        }
+    }
+    let server = Server::new()?;
+    match mode.as_str() {
+        "stdio" => {
+            server
+                .serve(rmcp::transport::stdio())
+                .await?
+                .waiting()
+                .await?;
+        }
+        "http" => http::serve(server, host, port.parse()?).await?,
+        _ => bail!("Invalid MCP_TRANSPORT"),
+    }
+    Ok(())
+}

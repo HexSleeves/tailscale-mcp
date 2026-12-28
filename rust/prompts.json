@@ -1,0 +1,35 @@
+{
+  "prompts": [
+    {
+      "name": "diagnose_tailnet_connectivity",
+      "title": "Diagnose Tailnet Connectivity",
+      "description": "Guide a safe read-only investigation of tailnet connectivity.",
+      "arguments": [
+        {
+          "name": "sourceDevice",
+          "required": false
+        },
+        {
+          "name": "targetDevice",
+          "required": false
+        }
+      ]
+    },
+    {
+      "name": "review_acl_change",
+      "title": "Review ACL Change",
+      "description": "Review a proposed ACL or policy change for least privilege risks.",
+      "arguments": [
+        {
+          "name": "proposedPolicy",
+          "description": "Proposed ACL or policy content.",
+          "required": true
+        },
+        {
+          "name": "goal",
+          "required": false
+        }
+      ]
+    }
+  ]
+}

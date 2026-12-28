@@ -66,6 +66,7 @@
       "**/*.js",
       "**/*.json",
       "!**/dist/**/*",
+      "!**/target/**/*",
       "!**/coverage/**/*",
       "!**/node_modules/**/*",
       "!**/*.config.js",

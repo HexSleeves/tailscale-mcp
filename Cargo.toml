@@ -1,0 +1,22 @@
+[package]
+name = "tailscale-mcp-server"
+version = "1.3.4"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "tailscale-mcp-server"
+path = "rust/main.rs"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+chrono = "0.4"
+dotenvy = "0.15"
+ipnet = "2"
+jsonschema = { version = "0.46", default-features = false }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+rmcp = { version = "3.17", features = ["transport-io", "transport-streamable-http-server"] }
+serde_json = "1"
+subtle = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }

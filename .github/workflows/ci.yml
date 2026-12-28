@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, t3/implement-full-tailscale-mcp]
   workflow_dispatch:
 
 permissions:
@@ -87,3 +87,19 @@ jobs:
 
       - name: Audit dependencies
         run: bun audit --audit-level=moderate
+
+  rust:
+    name: Rust server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked
+      - run: timeout 45 bun scripts/transport-check.ts
+        env:
+          MCP_TEST_BINARY: target/debug/tailscale-mcp-server

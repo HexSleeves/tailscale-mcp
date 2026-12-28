@@ -1,0 +1,11 @@
+{
+  "resourceTemplates": [
+    {
+      "name": "device",
+      "uriTemplate": "tailscale://devices/{deviceId}",
+      "title": "Device",
+      "description": "A single Tailscale device by ID.",
+      "mimeType": "application/json"
+    }
+  ]
+}

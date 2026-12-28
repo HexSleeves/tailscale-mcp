@@ -28,21 +28,25 @@ async function check(mode: "stdio" | "http", version: string) {
   });
   const url = new URL("/mcp", probe.url);
   await probe.stop(true);
-  const child = Bun.spawn([resolve("dist/server")], {
-    cwd: "/tmp",
-    env: {
-      DOTENV_CONFIG_PATH: "/dev/null",
-      MCP_TRANSPORT: mode,
-      MCP_HTTP_BEARER_TOKEN: token,
-      MCP_HTTP_PORT: url.port,
-      TAILSCALE_API_BASE_URL: upstream.url.origin,
-      TAILSCALE_API_KEY: "fixture",
-      TAILSCALE_CLI_PATH: "/nonexistent",
+  const child = Bun.spawn(
+    [resolve(process.env.MCP_TEST_BINARY ?? "dist/server")],
+    {
+      cwd: "/tmp",
+      env: {
+        DOTENV_CONFIG_PATH: "/dev/null",
+        MCP_TRANSPORT: mode,
+        MCP_HTTP_BEARER_TOKEN: token,
+        MCP_HTTP_PORT: url.port,
+        MCP_ALLOWED_ORIGINS: "https://client.test",
+        TAILSCALE_API_BASE_URL: upstream.url.origin,
+        TAILSCALE_API_KEY: "fixture",
+        TAILSCALE_CLI_PATH: "/nonexistent",
+      },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "inherit",
     },
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "inherit",
-  });
+  );
   const lines = createInterface({ input: Readable.fromWeb(child.stdout) })[
     Symbol.asyncIterator
   ]();
@@ -103,13 +107,28 @@ async function check(mode: "stdio" | "http", version: string) {
         await Bun.sleep(25);
       }
       assert.equal((await fetch(url)).status, 401);
+      for (const [origin, status] of [
+        ["null", 403],
+        ["https://other.test", 403],
+        ["https://client.test", 405],
+      ] as const) {
+        const response = await fetch(url, {
+          headers: { Origin: origin, Authorization: `Bearer ${token}` },
+        });
+        assert.equal(response.status, status);
+      }
     }
     if (modern) {
       const direct = await rpc("tools/call", {
         name: "get_version_info",
         arguments: {},
       });
-      assert(direct.result?.resultType, JSON.stringify(direct));
+      assert.equal(direct.result?.resultType, "complete");
+      assert.equal(
+        direct.result.structuredContent.message,
+        "tailscale-mcp-server",
+      );
+      assert.match(direct.result.structuredContent.version, /^\d+\.\d+\.\d+/);
       const discovery = await rpc("server/discover");
       assert(discovery.result?.resultType, JSON.stringify(discovery));
       if (mode === "http") {

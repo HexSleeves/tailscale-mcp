@@ -1,0 +1,1562 @@
+{
+  "tools": [
+    {
+      "name": "list_devices",
+      "title": "List Devices",
+      "description": "List devices in the configured Tailscale tailnet.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "includeRoutes": {
+            "default": false,
+            "type": "boolean"
+          },
+          "query": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tag": {
+            "type": "string",
+            "minLength": 1
+          },
+          "os": {
+            "type": "string",
+            "minLength": 1
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "offset": {
+            "default": 0,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "includeOffline": {
+            "default": true,
+            "type": "boolean"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "const": "rest"
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "nextOffset": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "hostname": {
+                  "type": "string"
+                },
+                "os": {
+                  "type": "string"
+                },
+                "online": {
+                  "type": "boolean"
+                },
+                "authorized": {
+                  "type": "boolean"
+                },
+                "lastSeen": {
+                  "type": "string"
+                },
+                "expires": {
+                  "type": "string"
+                },
+                "keyExpiryDisabled": {
+                  "type": "boolean"
+                },
+                "addresses": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "advertisedRoutes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "enabledRoutes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "tags": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": ["id", "name", "addresses", "tags"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["source", "complete", "total", "nextOffset", "devices"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "device_action",
+      "title": "Device Action",
+      "description": "Authorize, deauthorize, delete, or expire a device key.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "action": {
+            "type": "string",
+            "enum": ["authorize", "deauthorize", "delete", "expire-key"]
+          }
+        },
+        "required": ["deviceId", "action"]
+      },
+      "annotations": {
+        "destructiveHint": true
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["message"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_routes",
+      "title": "Manage Routes",
+      "description": "Enable or disable advertised routes for a device.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "routes": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "action": {
+            "type": "string",
+            "enum": ["enable", "disable"]
+          }
+        },
+        "required": ["deviceId", "routes", "action"]
+      },
+      "annotations": {
+        "destructiveHint": false
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["message"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_network_status",
+      "title": "Get Network Status",
+      "description": "Get current Tailscale network status.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "format": {
+            "default": "json",
+            "type": "string",
+            "enum": ["json", "summary"]
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "status": {}
+        },
+        "required": ["status"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "connect_network",
+      "title": "Connect Network",
+      "description": "Connect this host to Tailscale with optional CLI flags.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "acceptRoutes": {
+            "default": false,
+            "type": "boolean"
+          },
+          "acceptDNS": {
+            "default": false,
+            "type": "boolean"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "advertiseRoutes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "authKey": {
+            "type": "string"
+          },
+          "loginServer": {
+            "type": "string"
+          }
+        }
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["message"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "disconnect_network",
+      "title": "Disconnect Network",
+      "description": "Disconnect this host from Tailscale.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {}
+      },
+      "annotations": {
+        "destructiveHint": true
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["message"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "ping_peer",
+      "title": "Ping Peer",
+      "description": "Ping a Tailscale peer through the local Tailscale CLI.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "target": {
+            "type": "string",
+            "minLength": 1
+          },
+          "count": {
+            "default": 4,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        },
+        "required": ["target"]
+      },
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["message"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_version",
+      "title": "Get Version",
+      "description": "Get local Tailscale CLI version information.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["message"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_acl",
+      "title": "Manage ACL",
+      "description": "Read, validate, or update the tailnet ACL policy.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": ["get", "update", "validate"]
+          },
+          "aclConfig": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": ["operation"],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "update"
+                }
+              }
+            },
+            "then": {
+              "required": ["aclConfig"]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "validate"
+                }
+              }
+            },
+            "then": {
+              "required": ["aclConfig"]
+            }
+          }
+        ]
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "data": {}
+        },
+        "required": ["data"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_dns",
+      "title": "Manage DNS",
+      "description": "Read or update Tailscale DNS settings.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "get_nameservers",
+              "set_nameservers",
+              "get_preferences",
+              "set_preferences",
+              "get_searchpaths",
+              "set_searchpaths"
+            ]
+          },
+          "nameservers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "magicDNS": {
+            "type": "boolean"
+          },
+          "searchPaths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "required": ["operation"],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "set_nameservers"
+                }
+              }
+            },
+            "then": {
+              "required": ["nameservers"]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "set_preferences"
+                }
+              }
+            },
+            "then": {
+              "required": ["magicDNS"]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "set_searchpaths"
+                }
+              }
+            },
+            "then": {
+              "required": ["searchPaths"]
+            }
+          }
+        ]
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "data": {}
+        },
+        "required": ["data"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_keys",
+      "title": "Manage Auth Keys",
+      "description": "List, create, or delete Tailscale authentication keys.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": ["list", "create", "delete"]
+          },
+          "keyId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "keyConfig": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": ["operation"],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "create"
+                }
+              }
+            },
+            "then": {
+              "required": ["keyConfig"]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "delete"
+                }
+              }
+            },
+            "then": {
+              "required": ["keyId"]
+            }
+          }
+        ]
+      },
+      "annotations": {
+        "destructiveHint": true
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "data": {}
+        },
+        "required": ["data"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_policy_file",
+      "title": "Manage Policy File",
+      "description": "Read or update the tailnet policy file.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": ["get", "update"]
+          },
+          "policy": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["operation"],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "update"
+                }
+              }
+            },
+            "then": {
+              "required": ["policy"]
+            }
+          }
+        ]
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "data": {}
+        },
+        "required": ["data"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_tailnet_info",
+      "title": "Get Tailnet Info",
+      "description": "Get detailed information about the configured tailnet.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "includeDetails": {
+            "default": false,
+            "type": "boolean"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "tailnet": {
+            "type": "object",
+            "properties": {
+              "source": {
+                "type": "string",
+                "const": "rest"
+              },
+              "complete": {
+                "type": "boolean"
+              },
+              "unavailable": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "const": "settings"
+                }
+              },
+              "name": {
+                "type": "string"
+              },
+              "organization": {
+                "type": "string"
+              },
+              "dns": {},
+              "magicDNS": {
+                "type": "boolean"
+              },
+              "fileSharing": {
+                "type": "boolean"
+              },
+              "networkLockEnabled": {
+                "type": "boolean"
+              },
+              "devices": {
+                "default": [],
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "hostname": {
+                      "type": "string"
+                    },
+                    "os": {
+                      "type": "string"
+                    },
+                    "online": {
+                      "type": "boolean"
+                    },
+                    "authorized": {
+                      "type": "boolean"
+                    },
+                    "lastSeen": {
+                      "type": "string"
+                    },
+                    "expires": {
+                      "type": "string"
+                    },
+                    "keyExpiryDisabled": {
+                      "type": "boolean"
+                    },
+                    "addresses": {
+                      "default": [],
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "advertisedRoutes": {
+                      "default": [],
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "enabledRoutes": {
+                      "default": [],
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "tags": {
+                      "default": [],
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "addresses",
+                    "advertisedRoutes",
+                    "enabledRoutes",
+                    "tags"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": ["source", "complete", "unavailable", "devices"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["tailnet"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_file_sharing",
+      "title": "Manage File Sharing",
+      "description": "Read or update tailnet file sharing settings.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": ["get_status", "enable", "disable"]
+          }
+        },
+        "required": ["operation"]
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "data": {}
+        },
+        "required": ["data"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_exit_nodes",
+      "title": "Manage Exit Nodes",
+      "description": "List exit nodes, set local exit node, or advertise routes.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": ["list", "set", "clear", "advertise", "stop_advertising"]
+          },
+          "deviceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "routes": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "required": ["operation"],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "set"
+                }
+              }
+            },
+            "then": {
+              "required": ["deviceId"]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "advertise"
+                }
+              }
+            },
+            "then": {
+              "required": ["deviceId"]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "advertise"
+                }
+              }
+            },
+            "then": {
+              "required": ["routes"]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "stop_advertising"
+                }
+              }
+            },
+            "then": {
+              "required": ["deviceId"]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "stop_advertising"
+                }
+              }
+            },
+            "then": {
+              "required": ["routes"]
+            }
+          }
+        ]
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "data": {}
+        },
+        "required": ["data"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_webhooks",
+      "title": "Manage Webhooks",
+      "description": "List, create, test, or delete Tailscale webhooks.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": ["list", "create", "delete", "test"]
+          },
+          "webhookId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "config": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": ["operation"],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "create"
+                }
+              }
+            },
+            "then": {
+              "required": ["config"]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "test"
+                }
+              }
+            },
+            "then": {
+              "required": ["webhookId"]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "delete"
+                }
+              }
+            },
+            "then": {
+              "required": ["webhookId"]
+            }
+          }
+        ]
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "data": {}
+        },
+        "required": ["data"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_device_tags",
+      "title": "Manage Device Tags",
+      "description": "Read or update tags for a device.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": ["get_tags", "set_tags", "add_tags", "remove_tags"]
+          },
+          "deviceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "required": ["operation", "deviceId"],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "set_tags"
+                }
+              }
+            },
+            "then": {
+              "required": ["tags"]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "add_tags"
+                }
+              }
+            },
+            "then": {
+              "required": ["tags"]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "remove_tags"
+                }
+              }
+            },
+            "then": {
+              "required": ["tags"]
+            }
+          }
+        ]
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "data": {}
+        },
+        "required": ["data"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_version_info",
+      "title": "Get Server Version Info",
+      "description": "Compatibility alias for server version details.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": ["message", "version"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "tailnet_health",
+      "description": "Count REST devices by reported connectivity and authorization.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "online": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "offline": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "unauthorized": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["total", "online", "offline", "unknown", "unauthorized"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "diagnose_device",
+      "description": "Inspect one device and identify advertised routes awaiting approval.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["deviceId"]
+      },
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "hostname": {
+                "type": "string"
+              },
+              "os": {
+                "type": "string"
+              },
+              "online": {
+                "type": "boolean"
+              },
+              "authorized": {
+                "type": "boolean"
+              },
+              "lastSeen": {
+                "type": "string"
+              },
+              "expires": {
+                "type": "string"
+              },
+              "keyExpiryDisabled": {
+                "type": "boolean"
+              },
+              "addresses": {
+                "default": [],
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "advertisedRoutes": {
+                "default": [],
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "enabledRoutes": {
+                "default": [],
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "tags": {
+                "default": [],
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "addresses",
+              "advertisedRoutes",
+              "enabledRoutes",
+              "tags"
+            ],
+            "additionalProperties": false
+          },
+          "pendingRoutes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["device", "pendingRoutes", "findings"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "list_local_peers",
+      "description": "List peers visible to the local CLI. This view is partial.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "const": "cli"
+          },
+          "complete": {
+            "type": "boolean",
+            "const": false
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "hostname": {
+                  "type": "string"
+                },
+                "os": {
+                  "type": "string"
+                },
+                "online": {
+                  "type": "boolean"
+                },
+                "authorized": {
+                  "type": "boolean"
+                },
+                "lastSeen": {
+                  "type": "string"
+                },
+                "expires": {
+                  "type": "string"
+                },
+                "keyExpiryDisabled": {
+                  "type": "boolean"
+                },
+                "addresses": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "advertisedRoutes": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "enabledRoutes": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "tags": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "addresses",
+                "advertisedRoutes",
+                "enabledRoutes",
+                "tags"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["source", "complete", "devices"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "validate_policy",
+      "description": "Submit proposed HuJSON to Tailscale validation without saving it.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "policy": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["policy"]
+      },
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "valid": {
+            "type": "boolean"
+          },
+          "details": {}
+        },
+        "required": ["valid", "details"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "preview_device_tags",
+      "description": "Compare a proposed replacement tag list with current tags without applying it.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^tag:[a-zA-Z][a-zA-Z0-9-]*$"
+            }
+          }
+        },
+        "required": ["deviceId", "tags"]
+      },
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "current": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "added": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "required": ["current", "added", "removed"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "configuration_history",
+      "description": "Read recent configuration audit events in an inclusive RFC3339 window of up to one day.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          },
+          "limit": {
+            "default": 50,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          }
+        },
+        "required": ["start", "end"]
+      },
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "eventTime": {
+                  "type": "string"
+                },
+                "action": {
+                  "type": "string"
+                },
+                "actor": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    },
+                    "displayName": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "property": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "target": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    },
+                    "displayName": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "property": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "required": ["eventTime", "action"],
+              "additionalProperties": false
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["events", "total"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "device_key_expiry",
+      "description": "Report expired or soon expiring device keys and count missing expiry data.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "days": {
+            "default": 30,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 365
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "deviceId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "expires": {
+                  "type": "string"
+                },
+                "expired": {
+                  "type": "boolean"
+                }
+              },
+              "required": ["deviceId", "expires", "expired"],
+              "additionalProperties": false
+            }
+          },
+          "disabled": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["keys", "disabled", "unknown"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

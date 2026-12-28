@@ -180,3 +180,17 @@ Please do not open a public GitHub issue for security vulnerabilities. Follow th
 ## MCP operation changes
 
 Update discovery schemas, risk checks, public client tests and README examples together. For mutations, test missing inputs and denied calls with a fake upstream and assert zero writes. After building the binary, run `bun scripts/transport-check.ts` to exercise both wire versions on stdio and authenticated loopback HTTP.
+
+## Rust server
+
+The Rust binary uses rmcp for stdio and Streamable HTTP. The JSON catalogs in `rust/` capture the TypeScript server's discovery responses. The Rust binary embeds them at compile time and validates tool arguments and results against their schemas. Keep the catalog, risk checks in `rust/tools.rs`, dispatch and tests in sync when adding operations. Test untrusted arguments through the binary, including missing fields and denied writes.
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --locked
+MCP_TEST_BINARY=target/debug/tailscale-mcp-server bun scripts/transport-check.ts
+```
+
+The integration suite uses a loopback OAuth and REST fixture and a CLI double. The last command runs the same 2025 and 2026 protocol checks as the TypeScript binary. Bun is only needed for this shared test.

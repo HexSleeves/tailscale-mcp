@@ -25,6 +25,19 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for ope
 
 ---
 
+## Native Rust server
+
+Build a standalone executable with Rust 1.100 and Cargo. It uses the same tool names, credentials, read-only default and transport settings as the TypeScript server. The npm package and existing Docker tags still run TypeScript.
+
+```sh
+cargo build --release --locked
+./target/release/tailscale-mcp-server --stdio
+```
+
+Set the OAuth client ID and secret or `TAILSCALE_API_KEY` in the process environment or a local `.env` file. In a desktop MCP client, use the absolute executable path as the command and pass credentials through the client's environment. For HTTP set `MCP_HTTP_BEARER_TOKEN` to a separate token of at least 32 characters and run the binary with `--http --host 127.0.0.1 --port 3000`. Browser requests require an exact origin in `MCP_ALLOWED_ORIGINS`.
+
+Build the local image with `docker build -f Dockerfile.rust -t tailscale-mcp:rust-local .`. It runs as a non-root user and uses stdio by default. The image has no Tailscale CLI. For host network status, local peers, ping and local network changes, run the native binary on a machine with the CLI installed. If the CLI fails, Rust reports a status error instead of returning tailnet settings as network status.
+
 ## Table of Contents
 
 - [Features](#features)
