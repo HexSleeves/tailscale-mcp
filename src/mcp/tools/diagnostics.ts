@@ -20,6 +20,15 @@ const event = z.object({
   target: party.optional(),
 });
 const day = 86400000;
+const dayNanos = 86_400_000_000_000n;
+// epochNanos keeps nine fraction digits; longer input would be checked
+// against a truncated value but sent upstream in full.
+const timestamp = z.iso
+  .datetime({ offset: true })
+  .regex(
+    /^[^.]*(\.\d{1,9}(?!\d))?[^.]*$/,
+    "Use at most nine fractional digits",
+  );
 
 export function registerDiagnostics(
   server: ServerWithTools,
@@ -142,6 +151,10 @@ export function registerDiagnostics(
     z.object({ policy: id }),
     z.object({ valid: z.boolean(), details: z.unknown() }),
     async ({ policy }) => {
+      // An array body runs tests against the stored policy instead of
+      // validating the proposal.
+      if (firstToken(policy) !== "{")
+        throw new Error("Policy must be a HuJSON object");
       const result = await svc.api.validateACL(policy);
       if (!result.success)
         throw new Error(result.error ?? "Policy validation failed");
@@ -176,14 +189,14 @@ export function registerDiagnostics(
     "configuration_history",
     "Read recent configuration audit events in an inclusive RFC3339 window of up to one day.",
     z.object({
-      start: z.iso.datetime({ offset: true }),
-      end: z.iso.datetime({ offset: true }),
+      start: timestamp,
+      end: timestamp,
       limit: z.int().min(1).max(500).default(50),
     }),
     z.object({ events: z.array(event), total: count }),
     async ({ start, end, limit }) => {
-      const duration = Date.parse(end) - Date.parse(start);
-      if (duration <= 0 || duration > day)
+      const duration = epochNanos(end) - epochNanos(start);
+      if (duration <= 0n || duration > dayNanos)
         throw new Error("Choose a positive interval of up to 24 hours");
       const result = await svc.api.configurationLogs(start, end);
       if (!result.success)
@@ -231,6 +244,7 @@ export function registerDiagnostics(
 }
 
 const PolicyVerdictSchema = z.object({
+  message: z.string().optional(),
   valid: z.boolean().optional(),
   errors: z.array(z.unknown()).optional(),
   data: z
@@ -238,12 +252,25 @@ const PolicyVerdictSchema = z.object({
     .optional(),
 });
 
-// Tailscale reports failed policy tests with HTTP 200 and nested data[].errors;
-// warnings alone do not fail validation.
+// Tailscale reports problems with HTTP 200, a message and optional per-test
+// data. Tests with only warnings pass; a message without test data fails.
 function policyPassed(details: unknown): boolean {
   const verdict = PolicyVerdictSchema.safeParse(details);
   if (!verdict.success) return false;
-  const { valid, errors, data } = verdict.data;
+  const { message, valid, errors, data } = verdict.data;
   if (valid === false || errors?.length) return false;
-  return !data?.some((test) => test.errors?.length);
+  if (data?.length) return !data.some((test) => test.errors?.length);
+  return !message;
+}
+
+function firstToken(hujson: string): string | undefined {
+  return hujson.replace(/\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\//gy, "")[0];
+}
+
+// Date.parse keeps milliseconds; the audit API accepts nanoseconds.
+function epochNanos(timestamp: string): bigint {
+  const fraction = /\.(\d+)/.exec(timestamp);
+  const whole = fraction ? timestamp.replace(fraction[0], "") : timestamp;
+  const nanos = (fraction?.[1] ?? "").padEnd(9, "0");
+  return BigInt(Date.parse(whole)) * 1_000_000n + BigInt(nanos);
 }

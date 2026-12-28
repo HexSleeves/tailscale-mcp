@@ -27,10 +27,14 @@ export function createHttpApp({
     res.json({ status: "ok" });
   });
 
+  const onerror = (error: Error) =>
+    logger.error("HTTP MCP handler error", error);
   const handle = toNodeHandler(
     createMcpHandler(() => createMcpServer({ config, logger, tailscale }), {
       legacy: "stateless",
+      onerror,
     }),
+    { onerror },
   );
   app.post("/mcp", express.json({ limit: "1mb" }), async (req, res) => {
     await handle(req, res, req.body);

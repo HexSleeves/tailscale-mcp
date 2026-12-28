@@ -80,6 +80,8 @@ test("validate_policy fails on HTTP 200 test failures and explicit negative verd
       [{}, true],
       ["", true],
       [{ data: [{ warnings: ["unused tag"] }] }, true],
+      [{ message: "warnings", data: [{ warnings: ["unused tag"] }] }, true],
+      [{ message: "test(s) failed" }, false],
       [
         {
           message: "test(s) failed",
@@ -145,5 +147,103 @@ test("tailnet summary is complete only when settings supply every field", async 
   expect(await svc.getTailnetSummary()).toMatchObject({
     complete: false,
     unavailable: ["settings"],
+  });
+});
+
+test("validate_policy rejects non-object HuJSON before calling the API", async () => {
+  const svc = await service();
+  const validate = mock(async () => ({ success: true, data: {} }));
+  svc.api.validateACL = validate;
+  const { client, close } = await connectClient(svc);
+  try {
+    for (const [policy, isError] of [
+      ["[]", true],
+      ["// tests\n[{}]", true],
+      ["/* proposal */ {}", false],
+    ] as const) {
+      const result = await client.callTool({
+        name: "validate_policy",
+        arguments: { policy },
+      });
+      expect(result.isError === true, policy).toBe(isError);
+    }
+    expect(validate).toHaveBeenCalledTimes(1);
+  } finally {
+    await close();
+  }
+});
+
+test("configuration_history compares interval bounds at nanosecond precision", async () => {
+  const svc = await service();
+  const logs = mock(async () => ({ success: true, data: { logs: [] } }));
+  svc.api.configurationLogs = logs;
+  const { client, close } = await connectClient(svc);
+  try {
+    for (const [start, end, isError] of [
+      ["2026-01-01T00:00:00.000001Z", "2026-01-01T00:00:00.000002Z", false],
+      ["2026-01-01T00:00:00.000002Z", "2026-01-01T00:00:00.000002Z", true],
+      ["2026-01-01T00:00:00.000001Z", "2026-01-02T00:00:00.000001Z", false],
+      ["2026-01-01T00:00:00.000001Z", "2026-01-02T00:00:00.000002Z", true],
+      [
+        "2026-01-01T00:00:00.000000001Z",
+        "2026-01-02T00:00:00.000000001Z",
+        false,
+      ],
+      [
+        "2026-01-01T00:00:00.0000000001Z",
+        "2026-01-01T00:00:00.0000000002Z",
+        true,
+      ],
+    ] as const) {
+      const result = await client.callTool({
+        name: "configuration_history",
+        arguments: { start, end },
+      });
+      expect(result.isError === true, `${start} ${end}`).toBe(isError);
+    }
+    expect(logs).toHaveBeenCalledTimes(3);
+  } finally {
+    await close();
+  }
+});
+
+test("local peers keep CLI Tags", async () => {
+  const svc = await service();
+  svc.cli.listDevices = async () => ({
+    success: true,
+    data: [{ ID: "peer", HostName: "web", Tags: ["tag:web"] }],
+  });
+  const { client, close } = await connectClient(svc);
+  try {
+    const result = await client.callTool({
+      name: "list_local_peers",
+      arguments: {},
+    });
+    expect(result.structuredContent).toMatchObject({
+      devices: [{ id: "peer", tags: ["tag:web"] }],
+    });
+  } finally {
+    await close();
+  }
+});
+
+test("tailnet summary marks null or wrong-typed settings unavailable", async () => {
+  const svc = await service();
+  svc.api.listDevices = async () => ({ success: true, data: [] });
+  svc.api.getTailnetSettings = async () => ({
+    success: true,
+    data: {
+      name: "t",
+      organization: 7,
+      dns: null,
+      magicDNSEnabled: null,
+      fileSharing: false,
+      networkLockEnabled: false,
+    },
+  });
+  expect(await svc.getTailnetSummary()).toMatchObject({
+    complete: false,
+    unavailable: ["organization", "dns", "magicDNS"],
+    fileSharing: false,
   });
 });

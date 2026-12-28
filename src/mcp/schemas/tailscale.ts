@@ -99,7 +99,7 @@ export function normalizeDevice(input: unknown): DeviceSummary {
     addresses: readStringArray(record.addresses ?? record.TailscaleIPs),
     advertisedRoutes: readStringArray(record.advertisedRoutes),
     enabledRoutes: readStringArray(record.enabledRoutes),
-    tags: readStringArray(record.tags),
+    tags: readStringArray(record.tags ?? record.Tags),
   };
 }
 

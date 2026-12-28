@@ -86,6 +86,29 @@ describe("TailscaleApiClient", () => {
   });
 });
 
+test("rejects audit log responses over the size cap", async () => {
+  const originalFetch = globalThis.fetch;
+  const body = new ReadableStream({
+    start(controller) {
+      const chunk = new Uint8Array(1024 * 1024);
+      for (let i = 0; i < 17; i++) controller.enqueue(chunk);
+      controller.close();
+    },
+  });
+  globalThis.fetch = Object.assign(
+    async () =>
+      new Response(body, { headers: { "content-type": "application/json" } }),
+    { preconnect: originalFetch.preconnect },
+  );
+  try {
+    const result = await createClient().configurationLogs("a", "b");
+    expect(result).toMatchObject({ success: false });
+    expect(result.error).toContain("exceeded");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 function createClient(): TailscaleApiClient {
   return new TailscaleApiClient(
     loadConfig({
