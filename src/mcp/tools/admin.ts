@@ -2,6 +2,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { jsonContent, toMcpError } from "../../observability/errors.js";
 import { requireRisk } from "../../security/scopes.js";
+import { operationInput } from "../schemas/operation-input.js";
 import {
   DataOutputSchema,
   MessageOutputSchema,
@@ -76,17 +77,24 @@ export function registerAdminTools(
     {
       title: "Manage Exit Nodes",
       description: "List exit nodes, set local exit node, or advertise routes.",
-      inputSchema: z.object({
-        operation: z.enum([
-          "list",
-          "set",
-          "clear",
-          "advertise",
-          "stop_advertising",
-        ]),
-        deviceId: z.string().optional(),
-        routes: z.array(z.string()).optional(),
-      }),
+      inputSchema: operationInput(
+        z.object({
+          operation: z.enum([
+            "list",
+            "set",
+            "clear",
+            "advertise",
+            "stop_advertising",
+          ]),
+          deviceId: z.string().trim().min(1).optional(),
+          routes: z.array(z.string()).optional(),
+        }),
+        {
+          set: "deviceId",
+          advertise: "deviceId",
+          stop_advertising: "deviceId",
+        },
+      ),
       outputSchema: DataOutputSchema,
     },
     async (input): Promise<CallToolResult> => {
@@ -118,7 +126,7 @@ export function registerAdminTools(
                   .setExitNode(input.deviceId)
                   .then(readCliMessage)
               : await context.tailscale.manageRoutes(
-                  input.deviceId ?? "",
+                  input.deviceId,
                   input.routes ?? ["0.0.0.0/0", "::/0"],
                   input.operation === "advertise",
                 );
@@ -138,11 +146,14 @@ export function registerAdminTools(
     {
       title: "Manage Webhooks",
       description: "List, create, test, or delete Tailscale webhooks.",
-      inputSchema: z.object({
-        operation: z.enum(["list", "create", "delete", "test"]),
-        webhookId: z.string().optional(),
-        config: z.record(z.string(), z.unknown()).optional(),
-      }),
+      inputSchema: operationInput(
+        z.object({
+          operation: z.enum(["list", "create", "delete", "test"]),
+          webhookId: z.string().optional(),
+          config: z.record(z.string(), z.unknown()).optional(),
+        }),
+        { create: "config" },
+      ),
       outputSchema: DataOutputSchema,
     },
     async (input): Promise<CallToolResult> => {
@@ -155,7 +166,7 @@ export function registerAdminTools(
           input.operation === "list"
             ? await context.tailscale.api.listWebhooks()
             : input.operation === "create"
-              ? await context.tailscale.api.createWebhook(input.config ?? {})
+              ? await context.tailscale.api.createWebhook(input.config)
               : input.operation === "test" && input.webhookId
                 ? await context.tailscale.api.testWebhook(input.webhookId)
                 : input.operation === "delete" && input.webhookId
@@ -177,11 +188,19 @@ export function registerAdminTools(
     {
       title: "Manage Device Tags",
       description: "Read or update tags for a device.",
-      inputSchema: z.object({
-        operation: z.enum(["get_tags", "set_tags", "add_tags", "remove_tags"]),
-        deviceId: z.string(),
-        tags: z.array(z.string()).optional(),
-      }),
+      inputSchema: operationInput(
+        z.object({
+          operation: z.enum([
+            "get_tags",
+            "set_tags",
+            "add_tags",
+            "remove_tags",
+          ]),
+          deviceId: z.string().trim().min(1),
+          tags: z.array(z.string()).optional(),
+        }),
+        { set_tags: "tags", add_tags: "tags", remove_tags: "tags" },
+      ),
       outputSchema: DataOutputSchema,
     },
     async (input): Promise<CallToolResult> => {
@@ -200,10 +219,10 @@ export function registerAdminTools(
 
         const nextTags =
           input.operation === "set_tags"
-            ? (input.tags ?? [])
+            ? input.tags
             : input.operation === "add_tags"
-              ? [...new Set([...device.tags, ...(input.tags ?? [])])]
-              : device.tags.filter((tag) => !(input.tags ?? []).includes(tag));
+              ? [...new Set([...device.tags, ...input.tags])]
+              : device.tags.filter((tag) => !input.tags.includes(tag));
 
         const result = await context.tailscale.api.setDeviceTags(
           input.deviceId,
