@@ -19,12 +19,22 @@ pub fn strings(v: &V, key: &str, alias: &str) -> Vec<V> {
         .cloned()
         .collect()
 }
+fn device_id(v: &V) -> Result<&str> {
+    ["id", "ID", "name", "HostName"]
+        .into_iter()
+        .find_map(|key| v[key].as_str())
+        .context("Device missing identifier")
+}
+
 fn device(v: &V) -> Result<V> {
+    normalize(v, true)
+}
+
+fn normalize(v: &V, routes: bool) -> Result<V> {
     let first = |keys: &[&str], check: fn(&V) -> bool| {
         keys.iter().filter_map(|k| v.get(*k)).find(|x| check(x))
     };
-    let id = first(&["id", "ID", "name", "HostName"], V::is_string)
-        .context("Device missing identifier")?;
+    let id = device_id(v)?;
     let name = first(&["name", "HostName", "hostname"], V::is_string)
         .and_then(V::as_str)
         .unwrap_or_default();
@@ -54,17 +64,27 @@ fn device(v: &V) -> Result<V> {
         ("enabledRoutes", "enabledRoutes"),
         ("advertisedRoutes", "advertisedRoutes"),
     ] {
-        d[key] = V::Array(strings(v, key, alias));
+        if routes || !key.ends_with("Routes") {
+            d[key] = V::Array(strings(v, key, alias));
+        }
     }
     Ok(d)
 }
-fn page(mut devices: Vec<V>, a: &V) -> V {
+fn page(raw: &[V], a: &V) -> Result<V> {
     let query = a["query"]
         .as_str()
         .unwrap_or_default()
         .trim()
         .to_lowercase();
-    devices.retain(|d| {
+    let routes = a["includeRoutes"] == true;
+    let start = a["offset"].as_u64().unwrap_or(0) as usize;
+    let paged = start != 0 || a["limit"].is_number();
+    let filtered = a["includeOffline"] == false
+        || !a["online"].is_null()
+        || a["os"].is_string()
+        || !a["tag"].is_null()
+        || !query.is_empty();
+    let matches = |d: &V| {
         let contains = |x: &V| {
             x.as_str()
                 .is_some_and(|s| s.to_lowercase().contains(&query))
@@ -82,37 +102,54 @@ fn page(mut devices: Vec<V>, a: &V) -> V {
                 || ["addresses", "tags"]
                     .iter()
                     .any(|k| d[k].as_array().unwrap().iter().any(contains)))
-    });
-    let total = devices.len();
-    let start = a["offset"].as_u64().unwrap_or(0) as usize;
-    let limit = a["limit"].as_u64().map(|n| n as usize).unwrap_or(total);
-    if start != 0 || a["limit"].is_number() {
-        devices.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()))
-    }
-    let mut items = devices
-        .into_iter()
-        .skip(start)
-        .take(limit)
-        .collect::<Vec<_>>();
-    if a["includeRoutes"] != true {
-        for d in &mut items {
-            let obj = d.as_object_mut().unwrap();
-            obj.remove("advertisedRoutes");
-            obj.remove("enabledRoutes");
+    };
+    let limit = a["limit"].as_u64().unwrap_or(raw.len() as u64) as usize;
+    let (total, items) = if paged && !filtered {
+        let mut rows = raw
+            .iter()
+            .map(|v| Ok((device_id(v)?, v)))
+            .collect::<Result<Vec<_>>>()?;
+        rows.sort_by_key(|(id, _)| *id);
+        let items = rows
+            .into_iter()
+            .skip(start)
+            .take(limit)
+            .map(|(_, v)| normalize(v, routes))
+            .collect::<Result<Vec<_>>>()?;
+        (raw.len(), items)
+    } else {
+        let mut devices = raw
+            .iter()
+            .map(|v| normalize(v, routes))
+            .collect::<Result<Vec<_>>>()?;
+        if filtered {
+            devices.retain(matches);
+        }
+        let total = devices.len();
+        if paged {
+            devices.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+            devices = devices.into_iter().skip(start).take(limit).collect();
+        }
+        (total, devices)
+    };
+    let end = start + items.len();
+    let mut out = json!({"source":"rest","complete":items.len()==total,"total":total,"nextOffset":(end<total).then_some(end)});
+    out["devices"] = V::Array(items);
+    Ok(out)
+}
+
+impl Backend {
+    async fn raw_devices(&self, full: bool) -> Result<Vec<V>> {
+        let fields = if full { "?fields=all" } else { "" };
+        let mut response = self.get(&format!("{}/devices{fields}", self.tail)).await?;
+        match response.get_mut("devices").map(V::take) {
+            Some(V::Array(devices)) => Ok(devices),
+            _ => bail!("Invalid inventory"),
         }
     }
-    let end = start + items.len();
-    json!({"source":"rest","complete":items.len()==total,"total":total,"nextOffset":(end<total).then_some(end),"devices":items})
-}
-impl Backend {
+
     pub async fn devices(&self, full: bool) -> Result<Vec<V>> {
-        let fields = if full { "?fields=all" } else { "" };
-        self.get(&format!("{}/devices{fields}", self.tail)).await?["devices"]
-            .as_array()
-            .context("Invalid inventory")?
-            .iter()
-            .map(device)
-            .collect()
+        self.raw_devices(full).await?.iter().map(device).collect()
     }
     async fn summary(&self) -> Result<V> {
         let path = format!("{}/settings", self.tail);
@@ -160,7 +197,7 @@ impl Backend {
     }
     pub async fn inventory(&self, name: &str, a: &V) -> Result<V> {
         Ok(match name {
-            "list_devices" => page(self.devices(a["includeRoutes"] == true).await?, a),
+            "list_devices" => page(&self.raw_devices(a["includeRoutes"] == true).await?, a)?,
             "get_tailnet_info" => json!({"tailnet":self.summary().await?}),
             "get_network_status" | "list_local_peers" => {
                 let text = self.cli(vec!["status".into(), "--json".into()]).await?;
@@ -280,5 +317,31 @@ impl Backend {
             }
             _ => bail!("Unsupported operation"),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paging_validates_every_id_and_preserves_aliases_and_routes() {
+        let mut rows = vec![
+            json!({"ID":"z","HostName":"web","enabledRoutes":["10.0.0.0/8"]}),
+            json!({"name":"a"}),
+        ];
+        let args = json!({"limit":1,"offset":1,"includeRoutes":true});
+        let result = page(&rows, &args).unwrap();
+        let selected = &result["devices"][0];
+        assert_eq!(selected["id"], "z");
+        assert_eq!(selected["name"], "web");
+        assert_eq!(selected["enabledRoutes"], json!(["10.0.0.0/8"]));
+        assert_eq!(result["total"], 2);
+        assert!(result["nextOffset"].is_null());
+        let filtered = page(&rows, &json!({"query":"web","limit":1})).unwrap();
+        assert_eq!(filtered["total"], 1);
+        assert!(filtered["devices"][0].get("enabledRoutes").is_none());
+        rows.push(json!({"id":null}));
+        assert!(page(&rows, &args).is_err());
     }
 }
