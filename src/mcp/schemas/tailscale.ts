@@ -22,7 +22,17 @@ export const inventoryStatus = { source: "rest", complete: true } as const;
 export const TailnetSummarySchema = z.object({
   source: z.literal("rest"),
   complete: z.boolean(),
-  unavailable: z.array(z.literal("settings")),
+  unavailable: z.array(
+    z.enum([
+      "settings",
+      "name",
+      "organization",
+      "dns",
+      "magicDNS",
+      "fileSharing",
+      "networkLockEnabled",
+    ]),
+  ),
   name: z.string().optional(),
   organization: z.string().optional(),
   dns: z.unknown().optional(),
@@ -70,7 +80,9 @@ export function normalizeDevice(input: unknown): DeviceSummary {
         ? record.online
         : typeof record.Online === "boolean"
           ? record.Online
-          : undefined,
+          : typeof record.connectedToControl === "boolean"
+            ? record.connectedToControl
+            : undefined,
     authorized:
       typeof record.authorized === "boolean" ? record.authorized : undefined,
     expires: typeof record.expires === "string" ? record.expires : undefined,

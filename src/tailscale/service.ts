@@ -110,18 +110,8 @@ export class TailscaleService {
       return cliResult.data;
     }
 
-    if (cliResult.limitExceeded) {
-      throw new Error(cliResult.error);
-    }
-
-    const apiResult = await this.api.getTailnetInfo();
-    if (!apiResult.success) {
-      throw new Error(
-        cliResult.error ?? apiResult.error ?? "Failed to get status",
-      );
-    }
-
-    return apiResult.data;
+    // Local status describes this machine; no REST endpoint can stand in for it.
+    throw new Error(cliResult.error ?? "Failed to get status");
   }
 
   async connect(options: Parameters<TailscaleCliClient["connect"]>[0]) {
@@ -161,20 +151,25 @@ export class TailscaleService {
 
   async getTailnetSummary(): Promise<TailnetSummary> {
     const [tailnet, devices] = await Promise.all([
-      this.api.getTailnetInfo(),
+      this.api.getTailnetSettings(),
       this.listDevices(),
     ]);
-    const complete =
+    const fetched =
       tailnet.success &&
       !!tailnet.data &&
       typeof tailnet.data === "object" &&
       !Array.isArray(tailnet.data);
-    const record = complete ? (tailnet.data as Record<string, unknown>) : {};
+    const record = fetched ? (tailnet.data as Record<string, unknown>) : {};
+    const unavailable: TailnetSummary["unavailable"] = fetched
+      ? summaryFields
+          .filter(([, key]) => record[key] === undefined)
+          .map(([field]) => field)
+      : ["settings"];
 
     return {
       source: "rest",
-      complete,
-      unavailable: complete ? [] : ["settings"],
+      complete: unavailable.length === 0,
+      unavailable,
       name: typeof record.name === "string" ? record.name : undefined,
       organization:
         typeof record.organization === "string"
@@ -197,6 +192,15 @@ export class TailscaleService {
     };
   }
 }
+
+const summaryFields = [
+  ["name", "name"],
+  ["organization", "organization"],
+  ["dns", "dns"],
+  ["magicDNS", "magicDNSEnabled"],
+  ["fileSharing", "fileSharing"],
+  ["networkLockEnabled", "networkLockEnabled"],
+] as const;
 
 function readStringArray(value: unknown, key: string): string[] {
   const record =

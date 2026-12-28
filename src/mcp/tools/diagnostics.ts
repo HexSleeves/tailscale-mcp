@@ -146,10 +146,7 @@ export function registerDiagnostics(
       if (!result.success)
         throw new Error(result.error ?? "Policy validation failed");
       const details = result.data === "" ? {} : (result.data ?? {});
-      const errors = z
-        .object({ errors: z.array(z.unknown()).optional() })
-        .safeParse(details);
-      return { valid: errors.success && !errors.data.errors?.length, details };
+      return { valid: policyPassed(details), details };
     },
   );
 
@@ -231,4 +228,22 @@ export function registerDiagnostics(
       return { keys, disabled, unknown };
     },
   );
+}
+
+const PolicyVerdictSchema = z.object({
+  valid: z.boolean().optional(),
+  errors: z.array(z.unknown()).optional(),
+  data: z
+    .array(z.object({ errors: z.array(z.unknown()).optional() }).loose())
+    .optional(),
+});
+
+// Tailscale reports failed policy tests with HTTP 200 and nested data[].errors;
+// warnings alone do not fail validation.
+function policyPassed(details: unknown): boolean {
+  const verdict = PolicyVerdictSchema.safeParse(details);
+  if (!verdict.success) return false;
+  const { valid, errors, data } = verdict.data;
+  if (valid === false || errors?.length) return false;
+  return !data?.some((test) => test.errors?.length);
 }
