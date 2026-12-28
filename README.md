@@ -262,6 +262,8 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 | `TAILSCALE_TAILNET` | `-` | Tailnet name or `-` shorthand for the default tailnet |
 | `TAILSCALE_API_BASE_URL` | `https://api.tailscale.com` | Tailscale API base URL (https required except for localhost) |
 | `TAILSCALE_ALLOWED_TOOL_RISK` | `read` | Maximum allowed tool risk: `read`, `write`, or `admin` |
+| `TAILSCALE_HTTP_TIMEOUT_MS` | `30000` | Milliseconds per API or OAuth request, including the response body. Token and API requests have separate deadlines. |
+| `TAILSCALE_CLI_TIMEOUT_MS` | `30000` | Milliseconds per CLI command. Commands also stop after 16 MiB of combined stdout and stderr. |
 | `TAILSCALE_CLI_PATH` | `tailscale` | Path to the local Tailscale CLI binary |
 | `MCP_TRANSPORT` | `stdio` | Transport mode: `stdio` or `http` |
 | `MCP_HTTP_BIND_HOST` | `127.0.0.1` | Host to bind in HTTP mode |

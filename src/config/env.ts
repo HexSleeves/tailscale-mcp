@@ -4,6 +4,13 @@ import { z } from "zod";
 export const ToolRiskSchema = z.enum(["read", "write", "admin"]);
 export type ToolRisk = z.infer<typeof ToolRiskSchema>;
 
+const TimeoutMs = z.coerce
+  .number()
+  .int()
+  .min(1)
+  .max(2_147_483_647)
+  .default(30_000);
+
 const EnvSchema = z
   .object({
     MCP_TRANSPORT: z.enum(["stdio", "http"]).default("stdio"),
@@ -43,6 +50,8 @@ const EnvSchema = z
     TAILSCALE_API_KEY: z.string().optional(),
     TAILSCALE_OAUTH_CLIENT_ID: z.string().optional(),
     TAILSCALE_OAUTH_CLIENT_SECRET: z.string().optional(),
+    TAILSCALE_HTTP_TIMEOUT_MS: TimeoutMs,
+    TAILSCALE_CLI_TIMEOUT_MS: TimeoutMs,
     TAILSCALE_CLI_PATH: z.string().default("tailscale"),
     TAILSCALE_ALLOWED_TOOL_RISK: ToolRiskSchema.default("read"),
     LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),

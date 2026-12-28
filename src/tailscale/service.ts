@@ -14,7 +14,11 @@ export class TailscaleService {
 
   private constructor(config: AppConfig, logger: AppLogger) {
     this.api = new TailscaleApiClient(config, logger);
-    this.cli = new TailscaleCliClient(config.TAILSCALE_CLI_PATH, logger);
+    this.cli = new TailscaleCliClient(
+      config.TAILSCALE_CLI_PATH,
+      logger,
+      config.TAILSCALE_CLI_TIMEOUT_MS,
+    );
   }
 
   static async create({
@@ -106,6 +110,10 @@ export class TailscaleService {
       return cliResult.data;
     }
 
+    if (cliResult.limitExceeded) {
+      throw new Error(cliResult.error);
+    }
+
     const apiResult = await this.api.getTailnetInfo();
     if (!apiResult.success) {
       throw new Error(
@@ -144,6 +152,9 @@ export class TailscaleService {
     const result = await this.cli.version();
     if (result.success) {
       return result.data ?? "";
+    }
+    if (result.limitExceeded) {
+      throw new Error(result.error);
     }
     return { version: "Tailscale API v2", cliAvailable: false };
   }
