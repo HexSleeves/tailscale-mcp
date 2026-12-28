@@ -82,10 +82,6 @@ export class TailscaleApiClient {
     );
   }
 
-  async getTailnetInfo(): Promise<ApiResult<unknown>> {
-    return this.getTailnetSettings();
-  }
-
   async getACL(): Promise<ApiResult<string>> {
     return this.request(`/tailnet/${this.tailnet}/acl`, {
       accept: "application/hujson",

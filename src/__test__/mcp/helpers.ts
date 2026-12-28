@@ -139,10 +139,6 @@ export function makeFakeService(): TailscaleService {
       success: true,
       data: undefined,
     }),
-    getTailnetInfo: async () => ({
-      success: true,
-      data: { name: "my-tailnet" },
-    }),
     listDevices: async (_opts?: unknown) => ({ success: true, data: [] }),
     getDevice: async (_id: string) => ({ success: true, data: sampleDevice }),
     setDeviceAuthorized: async (_id: string, _auth: boolean) => ({

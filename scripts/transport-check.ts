@@ -110,6 +110,8 @@ async function check(mode: "stdio" | "http", version: string) {
         arguments: {},
       });
       assert(direct.result?.resultType, JSON.stringify(direct));
+      assert.notEqual(direct.result.isError, true, JSON.stringify(direct));
+      assert(direct.result.structuredContent?.version, JSON.stringify(direct));
       const discovery = await rpc("server/discover");
       assert(discovery.result?.resultType, JSON.stringify(discovery));
       if (mode === "http") {
