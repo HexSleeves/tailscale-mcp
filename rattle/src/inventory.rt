@@ -1,0 +1,279 @@
+use crate::{Res, Server, guards, time};
+use wire::{Json, num, obj, text};
+
+fn first<'a>(raw: &'a Json, names: &[&str]) -> Option<&'a str> {
+    for name in names {
+        if let Some(value) = raw.field(name).as_str() {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn id(raw: &Json) -> Res<&str> {
+    first(raw, &["id", "ID", "name", "HostName"])
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("Missing device identifier")
+}
+
+fn online(raw: &Json) -> Option<bool> {
+    for key in ["online", "Online", "connectedToControl"] {
+        if let Json::Bool(value) = raw.field(key) {
+            return Some(*value);
+        }
+    }
+    None
+}
+
+fn array<'a>(raw: &'a Json, key: &str, alias: &str) -> &'a [Json] {
+    match raw.field(key) {
+        Json::Null => raw.field(alias).items(),
+        value => value.items(),
+    }
+}
+
+fn strings(raw: &Json, key: &str, alias: &str) -> Json {
+    let items = array(raw, key, alias);
+    Json::Array(
+        items
+            .iter()
+            .filter(|v| v.as_str().is_some())
+            .cloned()
+            .collect(),
+    )
+}
+
+pub fn device(raw: &Json, routes: bool) -> Res<Json> {
+    let name = first(raw, &["name", "HostName", "hostname"]).unwrap_or("");
+    let mut out = obj([
+        ("id", text(id(raw)?)),
+        ("name", text(name)),
+        ("addresses", strings(raw, "addresses", "TailscaleIPs")),
+        ("tags", strings(raw, "tags", "Tags")),
+    ]);
+    for (key, alias) in [
+        ("hostname", "HostName"),
+        ("os", "OS"),
+        ("lastSeen", "LastSeen"),
+        ("expires", "expires"),
+    ] {
+        if let Some(s) = first(raw, &[key, alias]) {
+            out.put(key, text(s));
+        }
+    }
+    for key in ["authorized", "keyExpiryDisabled"] {
+        if let Json::Bool(value) = raw.field(key) {
+            out.put(key, Json::Bool(*value));
+        }
+    }
+    if let Some(connected) = online(raw) {
+        out.put("online", Json::Bool(connected));
+    }
+    if routes {
+        for key in ["advertisedRoutes", "enabledRoutes"] {
+            out.put(key, strings(raw, key, key));
+        }
+    }
+    Ok(out)
+}
+
+fn matches_device(raw: &Json, args: &Json, query: &str) -> bool {
+    let status = online(raw);
+    if matches!(args.field("includeOffline"), Json::Bool(false)) && status == Some(false) {
+        return false;
+    }
+    if let Json::Bool(wanted) = args.field("online") {
+        if status != Some(*wanted) {
+            return false;
+        }
+    }
+    if let Some(os) = args.get("os") {
+        let actual = first(raw, &["os", "OS"]).unwrap_or("");
+        if !actual.eq_ignore_ascii_case(os.as_str().unwrap_or("")) {
+            return false;
+        }
+    }
+    if let Some(tag) = args.get("tag") {
+        if !array(raw, "tags", "Tags").contains(tag) {
+            return false;
+        }
+    }
+    if query.is_empty() {
+        return true;
+    }
+    for field in [
+        id(raw).ok(),
+        first(raw, &["name", "HostName", "hostname"]),
+        first(raw, &["hostname", "HostName"]),
+    ] {
+        if field.is_some_and(|s| s.to_lowercase().contains(query)) {
+            return true;
+        }
+    }
+    for items in [
+        array(raw, "addresses", "TailscaleIPs"),
+        array(raw, "tags", "Tags"),
+    ] {
+        for item in items {
+            if item.as_str().unwrap_or("").to_lowercase().contains(query) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+impl Server {
+    pub fn inventory(&self, full: bool) -> Res<Vec<Json>> {
+        let fields = if full { "?fields=all" } else { "" };
+        let mut result = self.get(&format!("{}/devices{}", self.cfg.tail, fields))?;
+        let Json::Array(items) = result.take("devices") else {
+            return Err("Invalid device inventory");
+        };
+        // A malformed record must fail the read even if it falls outside the requested page.
+        for raw in &items {
+            id(raw)?;
+        }
+        Ok(items)
+    }
+
+    pub fn list(&self, args: &Json) -> Res<Json> {
+        let routes = matches!(args.field("includeRoutes"), Json::Bool(true));
+        let mut items = self.inventory(routes)?;
+        let query = args.string("query").to_lowercase();
+        items.retain(|d| matches_device(d, args, &query));
+        let total = items.len();
+        let offset = args.field("offset").integer().unwrap_or(0).min(total);
+        let limit = args.field("limit").integer();
+        if offset > 0 || limit.is_some() {
+            items.sort_by(|a, b| id(a).unwrap_or("").cmp(id(b).unwrap_or("")));
+        }
+        let end = guards::page_end(total, offset, limit.unwrap_or(total));
+        let mut page = Vec::with_capacity(end - offset);
+        for raw in &items[offset..end] {
+            page.push(device(raw, routes)?);
+        }
+        Ok(obj([
+            ("source", text("rest")),
+            ("complete", Json::Bool(page.len() == total)),
+            ("total", num(total)),
+            (
+                "nextOffset",
+                if end < total { num(end) } else { Json::Null },
+            ),
+            ("devices", Json::Array(page)),
+        ]))
+    }
+
+    pub fn devices(&self) -> Res<Json> {
+        let mut items = Vec::new();
+        for raw in self.inventory(false)? {
+            items.push(device(&raw, true)?);
+        }
+        Ok(obj([
+            ("source", text("rest")),
+            ("complete", Json::Bool(true)),
+            ("devices", Json::Array(items)),
+        ]))
+    }
+
+    pub fn summary(&self) -> Res<Json> {
+        let mut result = self.devices()?;
+        let mut missing = Vec::new();
+        if let Ok(settings @ Json::Object(_)) = self.get(&format!("{}/settings", self.cfg.tail)) {
+            for key in [
+                "name",
+                "organization",
+                "dns",
+                "magicDNS",
+                "fileSharing",
+                "networkLockEnabled",
+            ] {
+                let source = if key == "magicDNS" {
+                    "magicDNSEnabled"
+                } else {
+                    key
+                };
+                let value = settings.field(source);
+                let present = match key {
+                    "name" | "organization" => value.as_str().is_some(),
+                    "dns" => !matches!(value, Json::Null),
+                    _ => matches!(value, Json::Bool(_)),
+                };
+                if present {
+                    result.put(key, value.clone());
+                } else {
+                    missing.push(text(key));
+                }
+            }
+        } else {
+            missing.push(text("settings"));
+        }
+        result.put("complete", Json::Bool(missing.is_empty()));
+        result.put("unavailable", Json::Array(missing));
+        Ok(result)
+    }
+
+    pub fn health(&self) -> Res<Json> {
+        let items = self.inventory(true)?;
+        let mut up = 0;
+        let mut down = 0;
+        let mut denied = 0;
+        for raw in &items {
+            match online(raw) {
+                Some(true) => up += 1,
+                Some(false) => down += 1,
+                None => {}
+            }
+            if matches!(raw.field("authorized"), Json::Bool(false)) {
+                denied += 1;
+            }
+        }
+        Ok(obj([
+            ("total", num(items.len())),
+            ("online", num(up)),
+            ("offline", num(down)),
+            ("unknown", num(items.len() - up - down)),
+            ("unauthorized", num(denied)),
+        ]))
+    }
+
+    pub fn expiry(&self, args: &Json) -> Res<Json> {
+        let items = self.inventory(true)?;
+        let now = time::now();
+        let cutoff = now + args.field("days").integer().unwrap_or(30) as i128 * time::DAY;
+        let mut disabled = 0;
+        let mut unknown = 0;
+        let mut rows = Vec::new();
+        for raw in &items {
+            if matches!(raw.field("keyExpiryDisabled"), Json::Bool(true)) {
+                disabled += 1;
+                continue;
+            }
+            let expires = raw.string("expires");
+            let Some(when) = time::timestamp(expires) else {
+                unknown += 1;
+                continue;
+            };
+            if when <= cutoff {
+                rows.push((
+                    when,
+                    obj([
+                        ("deviceId", text(id(raw)?)),
+                        ("expires", text(expires)),
+                        ("expired", Json::Bool(when <= now)),
+                    ]),
+                ));
+            }
+        }
+        rows.sort_by_key(|row| row.0);
+        Ok(obj([
+            (
+                "keys",
+                Json::Array(rows.into_iter().map(|(_, row)| row).collect()),
+            ),
+            ("disabled", num(disabled)),
+            ("unknown", num(unknown)),
+        ]))
+    }
+}

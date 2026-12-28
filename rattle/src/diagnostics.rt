@@ -1,0 +1,127 @@
+use crate::{Res, Server, config, time};
+use wire::{Json, num, obj, text};
+
+fn object_proposal(mut s: &str) -> bool {
+    loop {
+        s = s.trim_start();
+        if let Some(comment) = s.strip_prefix("//") {
+            let Some((_, rest)) = comment.split_once('\n') else {
+                return false;
+            };
+            s = rest;
+        } else if let Some(comment) = s.strip_prefix("/*") {
+            let Some((_, rest)) = comment.split_once("*/") else {
+                return false;
+            };
+            s = rest;
+        } else {
+            return s.starts_with('{');
+        }
+    }
+}
+
+fn no_errors(value: &Json) -> bool {
+    matches!(value, Json::Object(_))
+        && match value.get("errors") {
+            None => true,
+            Some(Json::Array(items)) => items.is_empty(),
+            _ => false,
+        }
+}
+
+fn passed(value: &Json) -> bool {
+    if !no_errors(value) || !matches!(value.get("valid"), None | Some(Json::Bool(true))) {
+        return false;
+    }
+    let message = match value.get("message") {
+        None => "",
+        Some(Json::Text(s)) => s.as_str(),
+        _ => return false,
+    };
+    match value.get("data") {
+        None => message.is_empty(),
+        Some(Json::Array(tests)) => {
+            if tests.is_empty() {
+                message.is_empty()
+            } else {
+                tests.iter().all(no_errors)
+            }
+        }
+        _ => false,
+    }
+}
+
+fn audit_event(raw: &Json) -> Res<Json> {
+    let mut event = obj([]);
+    for key in ["eventTime", "action"] {
+        event.put(
+            key,
+            text(raw.field(key).as_str().ok_or("Invalid audit event")?),
+        );
+    }
+    for role in ["actor", "target"] {
+        if let Some(party) = raw.get(role) {
+            if !matches!(party, Json::Object(_)) {
+                return Err("Invalid audit identity");
+            }
+            let mut safe = obj([]);
+            for key in ["id", "type", "displayName", "name", "property"] {
+                if let Some(field) = party.get(key) {
+                    safe.put(
+                        key,
+                        text(field.as_str().ok_or("Invalid audit identity field")?),
+                    );
+                }
+            }
+            event.put(role, safe);
+        }
+    }
+    Ok(event)
+}
+
+impl Server {
+    pub fn validate(&self, policy: &str) -> Res<Json> {
+        // Arrays ask Tailscale to run tests against the stored policy instead.
+        if !object_proposal(policy) {
+            return Err("Policy must be a HuJSON object");
+        }
+        let details = self.policy(policy, true)?;
+        Ok(obj([
+            ("valid", Json::Bool(passed(&details))),
+            ("details", details),
+        ]))
+    }
+
+    pub fn history(&self, args: &Json) -> Res<Json> {
+        let start = args.string("start");
+        let end = args.string("end");
+        let duration = time::timestamp(end).ok_or("Invalid end time")?
+            - time::timestamp(start).ok_or("Invalid start time")?;
+        if duration <= 0 || duration > time::DAY {
+            return Err("Choose a positive interval of up to 24 hours");
+        }
+        let path = format!(
+            "{}/logging/configuration?start={}&end={}",
+            self.cfg.tail,
+            config::encode(start),
+            config::encode(end)
+        );
+        let result = self.get(&path)?;
+        let Json::Array(logs) = result.field("logs") else {
+            return Err("Invalid audit response");
+        };
+        let limit = args.field("limit").integer().unwrap_or(50);
+        let first = logs.len().saturating_sub(limit);
+        let mut events = Vec::new();
+        for (i, raw) in logs.iter().enumerate() {
+            let event = audit_event(raw)?;
+            if i >= first {
+                events.push(event);
+            }
+        }
+        Ok(obj([
+            ("events", Json::Array(events)),
+            ("total", num(logs.len())),
+        ]))
+    }
+}

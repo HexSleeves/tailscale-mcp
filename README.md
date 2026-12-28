@@ -378,6 +378,8 @@ Once the server is connected to your MCP client, try these:
 
 ## Development
 
+The [experimental Rattle port](rattle/README.md) builds a standalone Linux x86-64 server with the same 25 tools, resources, prompts and two MCP transports. Its guide covers the compiler, native dependencies, verification limits and loopback tests.
+
 ```bash
 # Install dependencies (Bun required for development)
 bun install
@@ -409,7 +411,8 @@ On Linux with Node 22 or newer, pass one or more existing builds. The Node optio
 
 ```bash
 node scripts/benchmark.mjs --node dist/index.js --bun dist/server \
-  --rust /path/to/tailscale-mcp-server --blood /path/to/tailnet
+  --rust /path/to/tailscale-mcp-server --blood /path/to/tailnet \
+  --rattle rattle/bazel-bin/tailscale_mcp
 ```
 
 The script starts each server with synthetic credentials and a loopback API. It runs three rounds in rotating order and prints one JSON line per server and workload. It checks device IDs, totals, pagination and upstream request counts.

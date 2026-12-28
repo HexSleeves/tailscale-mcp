@@ -1,0 +1,254 @@
+use crate::cli::message;
+use crate::config::{ADMIN, READ, WRITE, segment};
+use crate::{Res, Server, guards, schema};
+use wire::{Json, obj, text};
+
+fn risk(name: &str, args: &Json) -> Res<u8> {
+    let op = args.string("operation");
+    let level = match name {
+        "get_version_info"
+        | "get_version"
+        | "list_devices"
+        | "get_network_status"
+        | "get_tailnet_info"
+        | "ping_peer"
+        | "tailnet_health"
+        | "diagnose_device"
+        | "device_key_expiry"
+        | "configuration_history"
+        | "validate_policy"
+        | "preview_device_tags"
+        | "list_local_peers" => READ,
+        "manage_routes" => WRITE,
+        "connect_network" | "disconnect_network" => ADMIN,
+        "device_action" => match args.string("action") {
+            "authorize" | "expire-key" => WRITE,
+            "deauthorize" | "delete" => ADMIN,
+            _ => return Err("Unknown device action"),
+        },
+        "manage_keys" | "manage_exit_nodes" => {
+            if op == "list" {
+                READ
+            } else {
+                ADMIN
+            }
+        }
+        "manage_webhooks" => {
+            if op == "list" {
+                READ
+            } else {
+                WRITE
+            }
+        }
+        "manage_file_sharing" => {
+            if op == "get_status" {
+                READ
+            } else {
+                WRITE
+            }
+        }
+        "manage_device_tags" => {
+            if op == "get_tags" {
+                READ
+            } else {
+                WRITE
+            }
+        }
+        "manage_acl" | "manage_policy_file" => {
+            if op == "get" {
+                READ
+            } else {
+                WRITE
+            }
+        }
+        "manage_dns" => {
+            if op.starts_with("get_") {
+                READ
+            } else {
+                WRITE
+            }
+        }
+        _ => return Err("Unknown tool"),
+    };
+    Ok(level)
+}
+
+fn data(value: Json) -> Json {
+    obj([("data", value)])
+}
+
+fn or_message(value: Json, fallback: &str) -> Json {
+    if matches!(value, Json::Null) {
+        message(fallback)
+    } else {
+        value
+    }
+}
+
+impl Server {
+    pub fn call(&self, name: &str, raw: &Json) -> Res<Json> {
+        let tools = self.catalog.field("tools").field("tools").items();
+        let tool = tools
+            .iter()
+            .find(|t| t.string("name") == name)
+            .ok_or("Unknown tool")?;
+        let args = schema::arguments(tool.field("inputSchema"), raw)?;
+        let level = risk(name, &args)?;
+        if !guards::allowed(self.cfg.risk, level) {
+            return Err(if level == ADMIN {
+                "Tool requires admin risk level"
+            } else {
+                "Tool requires write risk level"
+            });
+        }
+        // Serialize the complete read-modify-write operation, including the initial GET.
+        let result = if level == READ {
+            self.execute(name, &args)?
+        } else {
+            let _guard = self.mutation.lock();
+            self.execute(name, &args)?
+        };
+        if !schema::valid(tool.field("outputSchema"), &result) {
+            return Err("Unexpected upstream result");
+        }
+        Ok(result)
+    }
+
+    fn execute(&self, name: &str, args: &Json) -> Res<Json> {
+        match name {
+            "get_version_info" => {
+                let info = self.catalog.field("server");
+                Ok(obj([
+                    ("message", text(info.string("name"))),
+                    ("version", text(info.string("version"))),
+                ]))
+            }
+            "get_version" | "list_local_peers" | "get_network_status" | "ping_peer"
+            | "connect_network" | "disconnect_network" => self.network(name, args),
+            "list_devices" => self.list(args),
+            "tailnet_health" => self.health(),
+            "get_tailnet_info" => Ok(obj([("tailnet", self.summary()?)])),
+            "device_key_expiry" => self.expiry(args),
+            "diagnose_device" => self.diagnose(args),
+            "device_action" => self.action(args),
+            "manage_routes" => self.routes(args, args.string("action") == "enable"),
+            "manage_exit_nodes" => self.exit_nodes(args),
+            "manage_device_tags" | "preview_device_tags" => {
+                self.tags(args, name == "preview_device_tags")
+            }
+            "configuration_history" => self.history(args),
+            "validate_policy" => self.validate(args.string("policy")),
+            "manage_policy_file" | "manage_acl" => self.acl(args, name == "manage_acl"),
+            "manage_dns" => self.dns(args),
+            "manage_file_sharing" => self.file_sharing(args.string("operation")),
+            "manage_keys" | "manage_webhooks" => self.collection(args, name == "manage_keys"),
+            _ => Err("Unknown tool"),
+        }
+    }
+
+    fn acl(&self, args: &Json, acl: bool) -> Res<Json> {
+        let op = args.string("operation");
+        if op == "get" {
+            return Ok(data(Json::Text(self.get_acl()?)));
+        }
+        let policy = if acl {
+            args.field("aclConfig").encode()
+        } else {
+            args.string("policy").to_owned()
+        };
+        match op {
+            "validate" => Ok(data(self.policy(&policy, true)?)),
+            "update" => {
+                self.policy(&policy, false)?;
+                Ok(data(message(if acl {
+                    "ACL updated"
+                } else {
+                    "Policy updated"
+                })))
+            }
+            _ => Err("Invalid policy operation"),
+        }
+    }
+
+    fn dns(&self, args: &Json) -> Res<Json> {
+        let (action, kind) = args
+            .string("operation")
+            .split_once('_')
+            .ok_or("Invalid DNS operation")?;
+        let path = format!("{}/dns/{}", self.cfg.tail, kind);
+        let (input, field) = match kind {
+            "nameservers" => ("nameservers", "dns"),
+            "preferences" => ("magicDNS", "magicDNS"),
+            "searchpaths" => ("searchPaths", "searchPaths"),
+            _ => return Err("Invalid DNS setting"),
+        };
+        match action {
+            "get" => {
+                let result = self.get(&path)?;
+                if matches!(result, Json::Null) {
+                    return Err("Missing DNS settings");
+                }
+                Ok(data(result))
+            }
+            "set" => {
+                let payload = obj([(field, args.field(input).clone())]);
+                Ok(data(or_message(
+                    self.post(&path, &payload)?,
+                    "DNS settings updated",
+                )))
+            }
+            _ => Err("Invalid DNS action"),
+        }
+    }
+
+    fn file_sharing(&self, op: &str) -> Res<Json> {
+        let path = format!("{}/settings", self.cfg.tail);
+        match op {
+            "get_status" => {
+                let result = self.get(&path)?;
+                if matches!(result, Json::Null) {
+                    return Err("Missing file sharing settings");
+                }
+                Ok(data(result))
+            }
+            "enable" | "disable" => {
+                let value = op == "enable";
+                let body = obj([("fileSharing", Json::Bool(value))]);
+                let msg = if value {
+                    "File sharing enabled"
+                } else {
+                    "File sharing disabled"
+                };
+                Ok(data(or_message(self.post(&path, &body)?, msg)))
+            }
+            _ => Err("Invalid file sharing operation"),
+        }
+    }
+
+    fn collection(&self, args: &Json, keys: bool) -> Res<Json> {
+        let kind = if keys { "keys" } else { "webhooks" };
+        let path = format!("{}/{}", self.cfg.tail, kind);
+        let result = match args.string("operation") {
+            "list" => self.get(&path)?,
+            "create" => self.post(&path, args.field(if keys { "keyConfig" } else { "config" }))?,
+            "delete" if keys => {
+                let id = args.string("keyId");
+                self.delete(&format!("{}/{}", path, segment(id)?))?;
+                message(&format!("Auth key {} deleted", id))
+            }
+            "delete" => {
+                self.delete(&format!("webhooks/{}", segment(args.string("webhookId"))?))?;
+                Json::Null
+            }
+            "test" if !keys => {
+                let id = segment(args.string("webhookId"))?;
+                self.post(&format!("webhooks/{}/test", id), &Json::Null)?
+            }
+            _ => return Err("Invalid collection operation"),
+        };
+        if keys && matches!(result, Json::Null) {
+            return Err("Missing auth key response");
+        }
+        Ok(data(or_message(result, "Webhook operation completed")))
+    }
+}

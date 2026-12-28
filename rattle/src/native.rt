@@ -1,0 +1,93 @@
+use crate::Res;
+
+unsafe extern "C" {
+    pub safe fn init_http() -> bool;
+    pub safe fn same_token(expected: &[u8], received: &[u8]) -> bool;
+    safe fn fetch_bytes(
+        url: &[u8],
+        method: u8,
+        auth: &[u8],
+        media: &[u8],
+        body: &[u8],
+        timeout: u32,
+    ) -> i64;
+    safe fn run_bytes(argv: &[u8], input: &[u8], timeout: u32) -> i64;
+    safe fn take_output(buffer: &mut [u8]) -> bool;
+}
+
+pub const GET: u8 = 0;
+pub const POST: u8 = 1;
+pub const DELETE: u8 = 2;
+pub const JSON: &str = "Content-Type: application/json";
+pub const HUJSON: &str = "Content-Type: application/hujson";
+
+fn output(len: i64, cli: bool) -> Res<String> {
+    match len {
+        -2 => {
+            return Err(if cli {
+                "Tailscale CLI timed out"
+            } else {
+                "Tailscale HTTP request timed out"
+            });
+        }
+        -3 => return Err("Response exceeded the 16 MiB limit"),
+        -4 => return Err("CLI unavailable"),
+        -401 => return Err("Tailscale API rejected credentials (HTTP 401)"),
+        -403 => return Err("Tailscale API denied permission (HTTP 403)"),
+        -404 => return Err("Tailscale resource not found (HTTP 404)"),
+        -429 => return Err("Tailscale API rate limit reached (HTTP 429)"),
+        n if n < 0 || n > 16777216 => {
+            return Err(if cli {
+                "Tailscale CLI failed"
+            } else {
+                "Tailscale HTTP request failed"
+            });
+        }
+        _ => {}
+    }
+    let mut data = vec![0u8; len as usize];
+    if !take_output(&mut data) {
+        return Err("Incomplete response");
+    }
+    String::from_utf8(data).map_err(|_| "Invalid response encoding")
+}
+
+pub fn fetch(
+    url: &str,
+    method: u8,
+    auth: &str,
+    media: &str,
+    body: &str,
+    timeout: u32,
+) -> Res<String> {
+    output(
+        fetch_bytes(
+            url.as_bytes(),
+            method,
+            auth.as_bytes(),
+            media.as_bytes(),
+            body.as_bytes(),
+            timeout,
+        ),
+        false,
+    )
+}
+
+pub fn healthcheck(port: u16) -> Res<()> {
+    let url = format!("http://127.0.0.1:{}/health", port);
+    fetch(&url, GET, "", "Accept: application/json", "", 3000)?;
+    Ok(())
+}
+
+pub fn run(path: &str, args: &[String], input: &str, timeout: u32) -> Res<String> {
+    let mut packet = Vec::new();
+    for s in std::iter::once(path).chain(args.iter().map(|v| v.as_str())) {
+        if s.contains('\0') {
+            return Err("Invalid CLI argument");
+        }
+        packet.extend_from_slice(s.as_bytes());
+        packet.push(0);
+    }
+    let raw = output(run_bytes(&packet, input.as_bytes(), timeout), true)?;
+    Ok(raw.trim().to_owned())
+}

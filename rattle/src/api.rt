@@ -1,0 +1,99 @@
+use crate::native::{self, DELETE, GET, HUJSON, JSON, POST};
+use crate::{Res, Server};
+use std::time::Instant;
+use wire::{Json, parse};
+
+pub struct Token {
+    header: String,
+    issued: Instant,
+    lifetime: u64,
+}
+
+impl Server {
+    fn authorization(&self) -> Res<String> {
+        if self.cfg.oauth.is_empty() {
+            return Ok(format!("Authorization: Bearer {}", self.cfg.key));
+        }
+        let mut cache = self.token.lock();
+        if let Some(token) = &*cache {
+            if token.issued.elapsed().as_secs() < token.lifetime.saturating_sub(60) {
+                return Ok(token.header.clone());
+            }
+        }
+        let issued = Instant::now();
+        let url = format!("{}/api/v2/oauth/token", self.cfg.base);
+        let body = native::fetch(
+            &url,
+            POST,
+            "",
+            "Content-Type: application/x-www-form-urlencoded",
+            &self.cfg.oauth,
+            self.cfg.timeout,
+        )?;
+        let reply = parse(&body)?;
+        let value = reply.string("access_token");
+        if value.is_empty() || !value.bytes().all(|c| c.is_ascii_graphic()) {
+            return Err("Invalid OAuth access token");
+        }
+        let lifetime = reply
+            .field("expires_in")
+            .integer()
+            .filter(|&n| n > 0)
+            .ok_or("Invalid OAuth expiry")? as u64;
+        let header = format!("Authorization: Bearer {}", value);
+        *cache = Some(Token {
+            header: header.clone(),
+            issued,
+            lifetime,
+        });
+        Ok(header)
+    }
+
+    fn request(&self, method: u8, path: &str, media: &str, body: &str) -> Res<String> {
+        let url = format!("{}/api/v2/{}", self.cfg.base, path);
+        let auth = self.authorization()?;
+        native::fetch(&url, method, &auth, media, body, self.cfg.timeout)
+    }
+
+    pub fn get(&self, path: &str) -> Res<Json> {
+        parse(&self.request(GET, path, "Accept: application/json", "")?)
+    }
+
+    pub fn get_acl(&self) -> Res<String> {
+        self.request(
+            GET,
+            &format!("{}/acl", self.cfg.tail),
+            "Accept: application/hujson",
+            "",
+        )
+    }
+
+    pub fn policy(&self, policy: &str, validate: bool) -> Res<Json> {
+        let suffix = if validate { "/validate" } else { "" };
+        let path = format!("{}/acl{}", self.cfg.tail, suffix);
+        let body = self.request(POST, &path, HUJSON, policy)?;
+        if !validate || body.trim().is_empty() {
+            return Ok(Json::Object(Vec::new()));
+        }
+        parse(&body)
+    }
+
+    pub fn post(&self, path: &str, payload: &Json) -> Res<Json> {
+        let raw = if matches!(payload, Json::Null) {
+            String::new()
+        } else {
+            payload.encode()
+        };
+        let body = self.request(POST, path, JSON, &raw)?;
+        if body.trim().is_empty() {
+            Ok(Json::Null)
+        } else {
+            parse(&body)
+        }
+    }
+
+    pub fn delete(&self, path: &str) -> Res<()> {
+        self.request(DELETE, path, "Accept: application/json", "")?;
+        Ok(())
+    }
+}
