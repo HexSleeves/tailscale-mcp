@@ -11,6 +11,7 @@ assert.equal(process.platform, "linux", "RSS sampling requires Linux /proc");
 const { values } = parseArgs({
   options: {
     blood: { type: "string" },
+    rattle: { type: "string" },
     rust: { type: "string" },
     node: { type: "string" },
     bun: { type: "string" },
@@ -24,7 +25,7 @@ for (const [name, path] of Object.entries(values)) {
 }
 assert(
   commands.size,
-  "Pass --node dist/index.js or one or more of --bun, --rust and --blood with executable paths",
+  "Pass --node dist/index.js or one or more of --bun, --rust, --blood and --rattle with executable paths",
 );
 
 /** @type {Buffer} */

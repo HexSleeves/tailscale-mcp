@@ -1,0 +1,217 @@
+use crate::Res;
+use std::env;
+use std::net::Ipv6Addr;
+
+pub const READ: u8 = 0;
+pub const WRITE: u8 = 1;
+pub const ADMIN: u8 = 2;
+
+pub struct Config {
+    pub http: bool,
+    pub host: String,
+    pub port: u16,
+    pub bearer: String,
+    pub hosts: Vec<String>,
+    pub origins: Vec<String>,
+    pub risk: u8,
+    pub base: String,
+    pub tail: String,
+    pub key: String,
+    pub oauth: String,
+    pub timeout: u32,
+    pub cli: String,
+    pub cli_timeout: u32,
+}
+
+fn env_or(name: &str, fallback: &str) -> Res<String> {
+    match env::var(name) {
+        Ok(value) => Ok(value),
+        Err(env::VarError::NotPresent) => Ok(fallback.to_owned()),
+        Err(_) => Err("Expected UTF-8 environment variables"),
+    }
+}
+
+fn timeout(name: &str) -> Res<u32> {
+    match env_or(name, "30000")?.parse::<u32>() {
+        Ok(n) if n > 0 && n <= 2147483647 => Ok(n),
+        _ => Err("Timeout must be between 1 and 2147483647 ms"),
+    }
+}
+
+fn port_number(s: &str) -> Option<u16> {
+    if !s.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<u16>().ok().filter(|p| *p != 0)
+}
+
+pub fn hostname(value: &str) -> Option<String> {
+    if let Some(ip) = value.strip_prefix('[') {
+        let (address, rest) = ip.split_once(']')?;
+        if !rest.is_empty() {
+            port_number(rest.strip_prefix(':')?)?;
+        }
+        return Some(address.parse::<Ipv6Addr>().ok()?.to_string());
+    }
+    let host = match value.split_once(':') {
+        Some((name, port)) => {
+            port_number(port)?;
+            name
+        }
+        None => value,
+    };
+    if host.len() > 253
+        || host.split('.').any(|label| {
+            label.is_empty()
+                || label.len() > 63
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+    {
+        return None;
+    }
+    Some(host.to_ascii_lowercase())
+}
+
+fn origin(value: &str) -> Option<String> {
+    let authority = value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"))?;
+    hostname(authority)
+}
+
+pub fn loopback(name: &str) -> bool {
+    matches!(name, "localhost" | "127.0.0.1" | "::1")
+}
+
+pub fn secure_origin(value: &str) -> bool {
+    origin(value).is_some_and(|host| value.starts_with("https://") || loopback(&host))
+}
+
+pub fn encode(s: &str) -> String {
+    let mut out = String::new();
+    for byte in s.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{:02X}", byte));
+        }
+    }
+    out
+}
+
+pub fn segment(s: &str) -> Res<String> {
+    if matches!(s, "" | "." | "..") || s.chars().any(|c| c.is_control()) {
+        return Err("Invalid path segment");
+    }
+    Ok(encode(s))
+}
+
+pub fn load() -> Res<Option<Config>> {
+    let mut mode = env_or("MCP_TRANSPORT", "stdio")?;
+    let mut host = env_or("MCP_HTTP_BIND_HOST", "127.0.0.1")?;
+    let mut port = env_or("MCP_HTTP_PORT", "3000")?;
+    let mut health = false;
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--stdio" => mode = "stdio".to_owned(),
+            "--http" => mode = "http".to_owned(),
+            "--port" => port = args.next().ok_or("--port requires a value")?,
+            "--host" => host = args.next().ok_or("--host requires a value")?,
+            "--healthcheck" => health = true,
+            "--help" | "-h" => {
+                eprintln!(
+                    "tailscale_mcp [--stdio | --http | --healthcheck] [--host HOST] [--port PORT]"
+                );
+                eprintln!(
+                    "Set TAILSCALE_API_KEY or both OAuth credentials. HTTP also needs MCP_HTTP_BEARER_TOKEN."
+                );
+                return Ok(None);
+            }
+            _ => return Err("Unknown command line option"),
+        }
+    }
+    let port = port_number(&port).ok_or("Expected a port from 1 to 65535")?;
+    if health {
+        crate::native::healthcheck(port)?;
+        return Ok(None);
+    }
+    let http = match mode.as_str() {
+        "stdio" => false,
+        "http" => true,
+        _ => return Err("Expected stdio or http for MCP_TRANSPORT"),
+    };
+    let bearer = env_or("MCP_HTTP_BEARER_TOKEN", "")?;
+    if http && (bearer.len() < 32 || !bearer.bytes().all(|c| c.is_ascii_graphic())) {
+        return Err("HTTP requires a bearer token of at least 32 visible ASCII characters");
+    }
+    let mut hosts = Vec::new();
+    for item in env_or("MCP_ALLOWED_HOSTS", "")?.split(',') {
+        let name = item.trim();
+        if !name.is_empty() {
+            hosts.push(match name.parse::<Ipv6Addr>() {
+                Ok(ip) => ip.to_string(),
+                Err(_) => hostname(name).ok_or("Invalid MCP_ALLOWED_HOSTS")?,
+            });
+        }
+    }
+    let mut origins = Vec::new();
+    for item in env_or("MCP_ALLOWED_ORIGINS", "")?.split(',') {
+        let value = item.trim();
+        if !value.is_empty() {
+            origin(value).ok_or("Expected exact HTTP(S) origins in MCP_ALLOWED_ORIGINS")?;
+            origins.push(value.to_owned());
+        }
+    }
+    let risk = match env_or("TAILSCALE_ALLOWED_TOOL_RISK", "read")?.as_str() {
+        "read" => READ,
+        "write" => WRITE,
+        "admin" => ADMIN,
+        _ => return Err("Expected read, write or admin for TAILSCALE_ALLOWED_TOOL_RISK"),
+    };
+    let base = env_or("TAILSCALE_API_BASE_URL", "https://api.tailscale.com")?
+        .trim_end_matches('/')
+        .to_owned();
+    if !secure_origin(&base) {
+        return Err("TAILSCALE_API_BASE_URL must be an HTTPS origin or a loopback HTTP origin");
+    }
+    let tail = format!("tailnet/{}", segment(&env_or("TAILSCALE_TAILNET", "-")?)?);
+    let key = env_or("TAILSCALE_API_KEY", "")?;
+    let id = env_or("TAILSCALE_OAUTH_CLIENT_ID", "")?;
+    let secret = env_or("TAILSCALE_OAUTH_CLIENT_SECRET", "")?;
+    if id.is_empty() != secret.is_empty() {
+        return Err("Set both Tailscale OAuth credentials");
+    }
+    let oauth = if id.is_empty() {
+        if key.is_empty() || !key.bytes().all(|c| c.is_ascii_graphic()) {
+            return Err("Set Tailscale OAuth credentials or TAILSCALE_API_KEY");
+        }
+        String::new()
+    } else {
+        format!(
+            "client_id={}&client_secret={}",
+            encode(&id),
+            encode(&secret)
+        )
+    };
+    Ok(Some(Config {
+        http,
+        host,
+        port,
+        bearer,
+        hosts,
+        origins,
+        risk,
+        base,
+        tail,
+        key,
+        oauth,
+        timeout: timeout("TAILSCALE_HTTP_TIMEOUT_MS")?,
+        cli: env_or("TAILSCALE_CLI_PATH", "tailscale")?,
+        cli_timeout: timeout("TAILSCALE_CLI_TIMEOUT_MS")?,
+    }))
+}

@@ -1,0 +1,32 @@
+#![dialect(Rattle)]
+
+#[total]
+pub fn allowed(maximum: u8, required: u8) -> bool
+    ensures { result ≡ (leb required maximum && leb maximum 2) }
+{
+    required <= maximum && maximum <= 2
+}
+
+#[total]
+pub fn page_end(total: usize, offset: usize, limit: usize) -> usize
+    ensures { result ≡ min total (offset + limit) }
+{
+    if offset >= total {
+        return total;
+    }
+    if limit >= total - offset {
+        return total;
+    }
+    offset + limit
+}
+
+#[total]
+pub fn admit(used: u32) -> (bool, u32)
+    ensures { result.0 ≡ ltb used 120 }
+    ensures { result.1 ≡ min 120 (used + 1) }
+{
+    if used >= 120 {
+        return (false, 120);
+    }
+    (true, used + 1)
+}

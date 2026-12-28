@@ -38,7 +38,8 @@ function startServer(mode: Mode, url: URL) {
   return Bun.spawn(
     [
       resolve(
-        process.env.MCP_TEST_BINARY ??
+        process.argv[2] ??
+          process.env.MCP_TEST_BINARY ??
           (windows
             ? "target/debug/tailscale-mcp-server.exe"
             : "target/debug/tailscale-mcp-server"),
@@ -98,7 +99,7 @@ function createRpc(
       await child.stdin.flush();
       if (notification) return;
       const line = await lines.next();
-      assert(!line.done, "Server closed stdout before replying");
+      assert(!line.done, `Server closed stdout before replying to ${method}`);
       return JSON.parse(line.value);
     }
     const res = await fetch(url, {

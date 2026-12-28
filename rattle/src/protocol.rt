@@ -1,0 +1,284 @@
+use crate::{Res, Server, config, inventory};
+use std::io::{self, BufRead, Read, Write};
+use wire::{Json, num, obj, parse, text};
+
+pub const MAX_BODY: usize = 1024 * 1024;
+pub const MODERN: &str = "2026-07-28";
+pub const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+const CLIENT: &str = "io.modelcontextprotocol/clientCapabilities";
+const LEGACY: &str = "2025-11-25";
+
+pub fn legacy(version: &str) -> bool {
+    matches!(
+        version,
+        "2025-11-25" | "2025-06-18" | "2025-03-26" | "2024-11-05"
+    )
+}
+
+pub fn error(id: &Json, code: i32, message: &str) -> String {
+    let detail = obj([
+        ("code", Json::Number(code.to_string())),
+        ("message", text(message)),
+    ]);
+    obj([
+        ("jsonrpc", text("2.0")),
+        ("id", id.clone()),
+        ("error", detail),
+    ])
+    .encode()
+}
+
+fn capabilities() -> Json {
+    obj([
+        ("tools", obj([])),
+        ("prompts", obj([])),
+        ("resources", obj([])),
+    ])
+}
+
+fn content(s: String) -> Json {
+    obj([("type", text("text")), ("text", Json::Text(s))])
+}
+
+fn tool_result(result: Res<Json>) -> Json {
+    match result {
+        Ok(value) => obj([
+            ("content", Json::Array(vec![content(value.encode())])),
+            ("structuredContent", value),
+        ]),
+        Err(reason) => obj([
+            ("isError", Json::Bool(true)),
+            ("content", Json::Array(vec![content(reason.to_owned())])),
+        ]),
+    }
+}
+
+fn prompt(name: &str, args: &Json) -> Res<Json> {
+    for (_, value) in args.fields() {
+        if value.as_str().is_none() {
+            return Err("Prompt arguments must be strings");
+        }
+    }
+    let body = match name {
+        "diagnose_tailnet_connectivity" => format!(
+            "Diagnose Tailscale connectivity using read-only tools only. Source: {}. Target: {}.",
+            args.field("sourceDevice").as_str().unwrap_or("unspecified"),
+            args.field("targetDevice").as_str().unwrap_or("unspecified")
+        ),
+        "review_acl_change" => format!(
+            "Review this Tailscale ACL/policy change for correctness, least privilege, tests, SSH exposure, tag ownership, and device posture impact. Goal: {}.\n\n{}",
+            args.field("goal").as_str().unwrap_or("unspecified"),
+            args.field("proposedPolicy")
+                .as_str()
+                .ok_or("Missing proposedPolicy")?
+        ),
+        _ => return Err("Unknown prompt"),
+    };
+    let user = obj([("role", text("user")), ("content", content(body))]);
+    Ok(obj([("messages", Json::Array(vec![user]))]))
+}
+
+fn device_id(uri: &str) -> Res<String> {
+    let part = uri
+        .strip_prefix("tailscale://devices/")
+        .ok_or("Unknown resource")?;
+    let mut bytes = Vec::new();
+    let mut chars = part.bytes();
+    while let Some(byte) = chars.next() {
+        match byte {
+            b'/' | b'?' | b'#' => return Err("Invalid device URI"),
+            b'%' => {
+                let hi = (chars.next().ok_or("Invalid escape")? as char)
+                    .to_digit(16)
+                    .ok_or("Invalid escape")?;
+                let lo = (chars.next().ok_or("Invalid escape")? as char)
+                    .to_digit(16)
+                    .ok_or("Invalid escape")?;
+                bytes.push((16 * hi + lo) as u8);
+            }
+            _ => bytes.push(byte),
+        }
+    }
+    config::segment(&String::from_utf8(bytes).map_err(|_| "Invalid device URI")?)
+}
+
+impl Server {
+    fn resource(&self, uri: &str) -> Res<Json> {
+        let mut mime = "application/json";
+        let body = match uri {
+            "tailscale://tailnet/summary" => self.summary()?.encode(),
+            "tailscale://devices" => self.devices()?.encode(),
+            "tailscale://acl/current" => {
+                mime = "application/hujson";
+                self.get_acl()?
+            }
+            _ => {
+                let raw = self.get(&format!("device/{}", device_id(uri)?))?;
+                obj([("device", inventory::device(&raw, true)?)]).encode()
+            }
+        };
+        let item = obj([
+            ("uri", text(uri)),
+            ("mimeType", text(mime)),
+            ("text", Json::Text(body)),
+        ]);
+        Ok(obj([("contents", Json::Array(vec![item]))]))
+    }
+
+    pub fn rpc(&self, request: &Json, initialized: bool) -> (u16, String) {
+        let id = request.field("id");
+        let method = request.string("method");
+        if request.string("jsonrpc") != "2.0"
+            || method.is_empty()
+            || request
+                .fields()
+                .iter()
+                .any(|(key, _)| !matches!(key.as_str(), "id" | "method" | "jsonrpc" | "params"))
+        {
+            return (400, error(&Json::Null, -32600, "Invalid JSON-RPC request"));
+        }
+        // In particular a notification cannot trigger a tool with side effects.
+        if request.get("id").is_none() {
+            return (202, String::new());
+        }
+        if !matches!(id, Json::Text(_))
+            && !id
+                .signed_integer()
+                .is_some_and(|n| n.unsigned_abs() <= 9_007_199_254_740_991)
+        {
+            return (400, error(&Json::Null, -32600, "Invalid request id"));
+        }
+        let empty = obj([]);
+        let params = request.get("params").unwrap_or(&empty);
+        if !matches!(params, Json::Object(_)) {
+            return (400, error(id, -32602, "Expected an object for params"));
+        }
+        let meta = params.get("_meta").unwrap_or(&empty);
+        if !matches!(meta, Json::Object(_)) {
+            return (400, error(id, -32602, "Invalid request metadata"));
+        }
+        let modern = meta.get(VERSION).is_some();
+        if modern {
+            if meta.string(VERSION) != MODERN {
+                return (400, error(id, -32022, "Unsupported protocol version"));
+            }
+            if !matches!(meta.field(CLIENT), Json::Object(_)) {
+                return (400, error(id, -32602, "Missing client capabilities"));
+            }
+        } else if !initialized && method != "initialize" && method != "ping" {
+            return (400, error(id, -32002, "Initialize the MCP session first"));
+        }
+        let name = params.string("name");
+        let args = params.get("arguments").unwrap_or(&empty);
+        let info = self.catalog.field("server");
+        let mut result = match method {
+            "initialize" if !modern => {
+                let requested = params.string("protocolVersion");
+                if requested.is_empty()
+                    || !matches!(params.field("clientInfo"), Json::Object(_))
+                    || !matches!(params.field("capabilities"), Json::Object(_))
+                {
+                    return (400, error(id, -32602, "Invalid initialization parameters"));
+                }
+                obj([
+                    (
+                        "protocolVersion",
+                        text(if legacy(requested) { requested } else { LEGACY }),
+                    ),
+                    ("serverInfo", info.clone()),
+                    ("capabilities", capabilities()),
+                ])
+            }
+            "server/discover" if modern => obj([
+                ("supportedVersions", Json::Array(vec![text(MODERN)])),
+                ("capabilities", capabilities()),
+            ]),
+            "ping" if !modern => empty.clone(),
+            "tools/list" => self.catalog.field("tools").clone(),
+            "resources/list" => self.catalog.field("resources").clone(),
+            "resources/templates/list" => self.catalog.field("templates").clone(),
+            "prompts/list" => self.catalog.field("prompts").clone(),
+            "tools/call" => tool_result(self.call(name, args)),
+            "resources/read" => match self.resource(params.string("uri")) {
+                Ok(value) => value,
+                Err(reason) => return (200, error(id, -32603, reason)),
+            },
+            "prompts/get" => {
+                if !matches!(args, Json::Object(_)) {
+                    return (400, error(id, -32602, "Invalid prompt arguments"));
+                }
+                match prompt(name, args) {
+                    Ok(value) => value,
+                    Err(reason) => return (200, error(id, -32602, reason)),
+                }
+            }
+            _ => return (404, error(id, -32601, "Method not found")),
+        };
+        if modern {
+            result.put("resultType", text("complete"));
+            if method.ends_with("/list")
+                || method == "resources/read"
+                || method == "server/discover"
+            {
+                result.put("ttlMs", num(0));
+                result.put("cacheScope", text("private"));
+            }
+            result.put(
+                "_meta",
+                obj([("io.modelcontextprotocol/serverInfo", info.clone())]),
+            );
+        }
+        (
+            200,
+            obj([
+                ("jsonrpc", text("2.0")),
+                ("id", id.clone()),
+                ("result", result),
+            ])
+            .encode(),
+        )
+    }
+}
+
+pub fn stdio(server: &Server) -> Res<()> {
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    let mut initialized = false;
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        let n = (&mut input)
+            .take((MAX_BODY + 2) as u64)
+            .read_until(b'\n', &mut bytes)
+            .map_err(|_| "Cannot read stdin")?;
+        if n == 0 {
+            return Ok(());
+        }
+        let payload = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+        let payload = payload.strip_suffix(b"\r").unwrap_or(payload);
+        let reply = if payload.len() > MAX_BODY {
+            if bytes.last() != Some(&b'\n') {
+                input.skip_until(b'\n').map_err(|_| "Cannot read stdin")?;
+            }
+            error(&Json::Null, -32600, "Request exceeded 1 MiB")
+        } else {
+            let line = std::str::from_utf8(payload)
+                .map_err(|_| "Invalid UTF-8")
+                .and_then(parse);
+            match line {
+                Err(_) => error(&Json::Null, -32700, "Parse error"),
+                Ok(request) => {
+                    let (status, response) = server.rpc(&request, initialized);
+                    if status == 200 && request.string("method") == "initialize" {
+                        initialized = true;
+                    }
+                    response
+                }
+            }
+        };
+        if !reply.is_empty() {
+            writeln!(output, "{}", reply).map_err(|_| "Cannot write stdout")?;
+            output.flush().map_err(|_| "Cannot flush stdout")?;
+        }
+    }
+}

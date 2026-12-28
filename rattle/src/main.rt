@@ -1,0 +1,55 @@
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+mod api;
+mod cli;
+mod config;
+mod devices;
+mod diagnostics;
+mod guards;
+mod http;
+mod inventory;
+mod native;
+mod protocol;
+mod schema;
+mod time;
+mod tools;
+
+use std::lang::rust::native::sync::Mutex;
+use wire::{Json, parse};
+
+type Res<T> = Result<T, &'static str>;
+
+struct Server {
+    cfg: config::Config,
+    catalog: Json,
+    token: Mutex<Option<api::Token>>,
+    mutation: Mutex<()>,
+}
+
+fn start() -> Res<()> {
+    if !native::init_http() {
+        return Err("Could not initialize libcurl");
+    }
+    let Some(cfg) = config::load()? else {
+        return Ok(());
+    };
+    let server = Server {
+        cfg,
+        catalog: parse(include_str!("catalog.json"))?,
+        token: Mutex::new(None),
+        mutation: Mutex::new(()),
+    };
+    if server.cfg.http {
+        http::serve(server)
+    } else {
+        protocol::stdio(&server)
+    }
+}
+
+fn main() {
+    if let Err(message) = start() {
+        eprintln!("{}", message);
+        std::process::exit(1);
+    }
+}

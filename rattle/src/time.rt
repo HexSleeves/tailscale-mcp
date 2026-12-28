@@ -1,0 +1,102 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const DAY: i128 = 86_400_000_000_000;
+
+pub fn now() -> i128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as i128
+}
+
+fn decimal(s: &str) -> Option<i128> {
+    if !s.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<i128>().ok()
+}
+
+// Keep all nine fractional digits when enforcing the inclusive 24-hour API window.
+pub fn timestamp(s: &str) -> Option<i128> {
+    if !s.is_ascii() || s.len() < 20 || s.len() > 35 {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let year = decimal(&s[0..4])?;
+    let month = decimal(&s[5..7])? as usize;
+    let day = decimal(&s[8..10])?;
+    let hour = decimal(&s[11..13])?;
+    let minute = decimal(&s[14..16])?;
+    let second = decimal(&s[17..19])?;
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let months: [i128; 12] = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if month == 0
+        || month > 12
+        || day == 0
+        || day > months[month - 1]
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let mut rest = &s[19..];
+    let mut nanos = 0;
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let len = fraction.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if len == 0 || len > 9 {
+            return None;
+        }
+        nanos = decimal(&fraction[..len])?;
+        for _ in len..9 {
+            nanos *= 10;
+        }
+        rest = &fraction[len..];
+    }
+    let mut zone = 0;
+    if rest != "Z" {
+        if rest.len() != 6 || &rest[3..4] != ":" {
+            return None;
+        }
+        let h = decimal(&rest[1..3])?;
+        let m = decimal(&rest[4..6])?;
+        if h > 23 || m > 59 {
+            return None;
+        }
+        zone = match &rest[..1] {
+            "+" => h * 60 + m,
+            "-" => -(h * 60 + m),
+            _ => return None,
+        };
+    }
+    let mut days = days_before(year) - days_before(1970) + day - 1;
+    for n in &months[..month - 1] {
+        days += *n;
+    }
+    Some(days * DAY + ((hour * 60 + minute - zone) * 60 + second) * 1_000_000_000 + nanos)
+}
+
+fn days_before(year: i128) -> i128 {
+    year * 365 + (year + 3) / 4 - (year + 99) / 100 + (year + 399) / 400
+}

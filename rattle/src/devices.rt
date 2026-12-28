@@ -1,0 +1,170 @@
+use crate::{Res, Server, cli::message, config::segment, inventory};
+use std::collections::BTreeSet;
+use wire::{Json, obj, text};
+
+fn values(list: &Json) -> Res<Vec<&str>> {
+    let Json::Array(items) = list else {
+        return Err("Missing array in Tailscale response");
+    };
+    let mut out = Vec::new();
+    for item in items {
+        out.push(item.as_str().ok_or("Expected a list of strings")?);
+    }
+    Ok(out)
+}
+
+fn strings(items: &[&str]) -> Json {
+    Json::Array(items.iter().map(|s| text(s)).collect())
+}
+
+fn difference(current: &[&str], excluded: &[&str]) -> Json {
+    let skip: BTreeSet<&str> = excluded.iter().copied().collect();
+    let mut kept = Vec::new();
+    for &s in current {
+        if !skip.contains(&s) {
+            kept.push(text(s));
+        }
+    }
+    Json::Array(kept)
+}
+
+fn union(a: &[&str], b: &[&str]) -> Json {
+    let mut seen = BTreeSet::new();
+    let mut merged = Vec::new();
+    for &s in a.iter().chain(b.iter()) {
+        if seen.insert(s) {
+            merged.push(text(s));
+        }
+    }
+    Json::Array(merged)
+}
+
+impl Server {
+    pub fn action(&self, args: &Json) -> Res<Json> {
+        let id = args.string("deviceId");
+        let path = format!("device/{}", segment(id)?);
+        let action = args.string("action");
+        match action {
+            "delete" => self.delete(&path)?,
+            "expire-key" => {
+                self.post(&format!("{}/expire", path), &Json::Null)?;
+            }
+            "authorize" | "deauthorize" => {
+                let body = obj([("authorized", Json::Bool(action == "authorize"))]);
+                self.post(&format!("{}/authorized", path), &body)?;
+            }
+            _ => return Err("Invalid device action"),
+        }
+        Ok(message(&format!(
+            "Successfully performed {} on {}",
+            action, id
+        )))
+    }
+
+    pub fn routes(&self, args: &Json, enable: bool) -> Res<Json> {
+        let id = args.string("deviceId");
+        let path = format!("device/{}/routes", segment(id)?);
+        let current = self.get(&path)?;
+        let enabled = values(current.field("enabledRoutes"))?;
+        let requested = values(args.field("routes"))?;
+        let next = if enable {
+            union(&enabled, &requested)
+        } else {
+            difference(&enabled, &requested)
+        };
+        self.post(&path, &obj([("routes", next)]))?;
+        let action = if enable { "Enabled" } else { "Disabled" };
+        Ok(message(&format!("{} routes for {}", action, id)))
+    }
+
+    pub fn diagnose(&self, args: &Json) -> Res<Json> {
+        let path = format!("device/{}", segment(args.string("deviceId"))?);
+        let mut device = inventory::device(&self.get(&path)?, false)?;
+        let routes = self.get(&format!("{}/routes", path))?;
+        let advertised = values(routes.field("advertisedRoutes"))?;
+        let enabled = values(routes.field("enabledRoutes"))?;
+        let pending = difference(&advertised, &enabled);
+        let mut findings = Vec::new();
+        if matches!(device.field("online"), Json::Bool(false)) {
+            findings.push(text("Device reports offline"));
+        }
+        if matches!(device.field("authorized"), Json::Bool(false)) {
+            findings.push(text("Device needs authorization"));
+        }
+        if !pending.items().is_empty() {
+            findings.push(text("Advertised routes are not enabled"));
+        }
+        device.put("advertisedRoutes", strings(&advertised));
+        device.put("enabledRoutes", strings(&enabled));
+        Ok(obj([
+            ("device", device),
+            ("pendingRoutes", pending),
+            ("findings", Json::Array(findings)),
+        ]))
+    }
+
+    pub fn tags(&self, args: &Json, preview: bool) -> Res<Json> {
+        let id = args.string("deviceId");
+        let path = format!("device/{}", segment(id)?);
+        let device = self.get(&path)?;
+        if device.string("nodeId") != id && inventory::id(&device)? != id {
+            return Err("Mismatched device identifier");
+        }
+        let op = args.string("operation");
+        let tags = match device.field("tags") {
+            Json::Null => device.field("Tags"),
+            tags => tags,
+        };
+        let current = match tags {
+            Json::Null if matches!(op, "add_tags" | "remove_tags") => {
+                return Err("Missing current device tags");
+            }
+            Json::Null => Vec::new(),
+            tags => values(tags)?,
+        };
+        if op == "get_tags" {
+            return Ok(obj([("data", obj([("tags", strings(&current))]))]));
+        }
+        let proposed = values(args.field("tags"))?;
+        if preview {
+            let union = union(&[], &proposed);
+            return Ok(obj([
+                ("current", strings(&current)),
+                ("added", difference(&values(&union)?, &current)),
+                ("removed", difference(&current, &proposed)),
+            ]));
+        }
+        let tags = match op {
+            "set_tags" => strings(&proposed),
+            "add_tags" => union(&current, &proposed),
+            "remove_tags" => difference(&current, &proposed),
+            _ => return Err("Invalid device tag operation"),
+        };
+        let body = obj([("tags", tags)]);
+        self.post(&format!("{}/tags", path), &body)?;
+        Ok(obj([("data", body)]))
+    }
+
+    pub fn exit_nodes(&self, args: &Json) -> Res<Json> {
+        match args.string("operation") {
+            "list" => {
+                let mut nodes = Vec::new();
+                for raw in self.inventory(true)? {
+                    if raw
+                        .field("advertisedRoutes")
+                        .items()
+                        .iter()
+                        .any(|r| matches!(r.as_str(), Some("0.0.0.0/0") | Some("::/0")))
+                    {
+                        nodes.push(inventory::device(&raw, true)?);
+                    }
+                }
+                Ok(obj([("data", Json::Array(nodes))]))
+            }
+            "advertise" => Ok(obj([("data", self.routes(args, true)?)])),
+            "stop_advertising" => Ok(obj([("data", self.routes(args, false)?)])),
+            "set" | "clear" => self.network("manage_exit_nodes", args),
+            _ => Err("Invalid exit node operation"),
+        }
+    }
+}
