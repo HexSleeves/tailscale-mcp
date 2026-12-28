@@ -1,18 +1,20 @@
 namespace tailnet
 
 struct Backend {
-    oauth_id: str
-    oauth_secret: str
-    command: std.sys.Command
-    hosts: str
-    origins: str
-    bearer: str
     base: str
     tail: str
     risk: u64
     token: str
     expires: u64
     timeout: u64
+    oauth_id: str
+    oauth_secret: str
+    cli_path: str
+    cli_env: Vec<str>
+    cli_timeout: u64
+    hosts: str
+    origins: str
+    bearer: str
     specs: Vec<Spec>
 }
 
@@ -51,14 +53,26 @@ fn backend() -> Backend needs { std.sys.Env } fails { Failure } {
     require((id == "") == (secret == ""),"Both OAuth credentials are required")?
     let key = if id == "" { env("TAILSCALE_API_KEY","") } else { "" }
     require(id != "" || key != "","Set TAILSCALE_API_KEY or OAuth credentials")?
+    let entries = Vec.new<str>()
+    for entry in std.sys.Env.vars_bytes() {
+        let key = entry.key.to_str() ?? ""
+        if key != "" && !key.starts_with("MCP_") && !key.starts_with("TAILSCALE_") {
+            entries.push("$key=${entry.value.to_str() ?? ""}")
+        }
+    }
     let registry = std.json.decode<Registry>(catalog()) ?? fail Failure { message:"Invalid catalog" }
     Backend {
-        oauth_id: id, oauth_secret: secret, command: cli_command()?
-        hosts: env("MCP_ALLOWED_HOSTS",""), origins: env("MCP_ALLOWED_ORIGINS",""), bearer: env("MCP_HTTP_BEARER_TOKEN","")
         base: "${root}api/v2/"
         tail: "tailnet/${segment(env("TAILSCALE_TAILNET","-"))?}"
         risk, token:key, expires:std.u64.MAX
         timeout: duration("TAILSCALE_HTTP_TIMEOUT_MS")?
+        oauth_id:id, oauth_secret:secret
+        cli_path:env("TAILSCALE_CLI_PATH","tailscale")
+        cli_env:entries
+        cli_timeout:duration("TAILSCALE_CLI_TIMEOUT_MS")? * 1000000
+        hosts:env("MCP_ALLOWED_HOSTS","")
+        origins:env("MCP_ALLOWED_ORIGINS","")
+        bearer:env("MCP_HTTP_BEARER_TOKEN","")
         specs: registry.tools.tools
     }
 }
@@ -106,23 +120,11 @@ fn get(mut b: Backend, path: str) -> std.json.Value needs { http.Client, std.sys
     data
 }
 
-fn cli_command() -> std.sys.Command needs { std.sys.Env } fails { Failure } {
-    let cmd = std.sys.command(env("TAILSCALE_CLI_PATH","tailscale"))
-    cmd.timeout_ns = duration("TAILSCALE_CLI_TIMEOUT_MS")? * 1000000
-    let entries = Vec.new<str>()
-    for entry in std.sys.Env.vars_bytes() {
-        let key = entry.key.to_str() ?? ""
-        if key != "" && !key.starts_with("MCP_") && !key.starts_with("TAILSCALE_") {
-            entries.push("$key=${entry.value.to_str() ?? ""}")
-        }
-    }
-    cmd.env = .Some(entries)
-    cmd
-}
-
 fn cli(b: Backend, move args: Vec<str>) -> str needs { std.sys.Process } fails { Failure } {
-    let cmd = b.command.clone()
+    let cmd = std.sys.command(b.cli_path)
     cmd.args = move args
+    cmd.timeout_ns = b.cli_timeout
+    cmd.env = .Some(b.cli_env.clone())
     let output = std.sys.run_bytes(cmd,16777216) catch {
         std.sys.IoError { kind: .TimedOut, .. } => fail Failure { message:"CLI timeout" }
         std.sys.IoError { kind: .NotFound, .. } => fail Failure { message:"CLI unavailable" }
@@ -131,18 +133,30 @@ fn cli(b: Backend, move args: Vec<str>) -> str needs { std.sys.Process } fails {
     require(!output.timed_out,"CLI timeout")?
     require(!output.truncated && output.stdout.len()+output.stderr.len() <= 16777216,"CLI exceeded the 16 MiB output limit")?
     if output.status is .Code(0) { return std.text.from_utf8_lossy(output.stdout).trim() }
-    let detail = diagnostic(std.text.from_utf8_lossy(output.stderr),cmd.args)
+    let detail = diagnostic(std.text.from_utf8_lossy(output.stderr),sensitive(cmd.args))
     fail Failure { message:"CLI failed: $detail" }
+}
+
+fn sensitive(args: Vec<str>) -> Vec<str> {
+    let secrets = Vec.new<str>()
+    for i in 1..args.len() {
+        let arg = args[i].clone()
+        if !arg.starts_with("--") { secrets.push(move arg); continue }
+        let .Ok(pair) = try arg.split_once("=") else { continue }
+        match pair.before {
+            "--authkey" | "--hostname" | "--login-server" | "--advertise-routes" | "--exit-node" => {
+                if pair.after!="" { secrets.push(pair.after) }
+            }
+            _ => ()
+        }
+    }
+    secrets.sort_by_key({ x => std.u64.MAX-x.len() })
+    secrets
 }
 
 fn diagnostic(raw: str, args: Vec<str>) -> str {
     let safe = raw.clone()
-    for arg in args {
-        if arg != "" && !arg.starts_with("--") { safe = safe.replace(arg,"[redacted]") }
-        if (try arg.split_once("=")) is .Ok(pair) && pair.after != "" {
-            safe = safe.replace(pair.after,"[redacted]")
-        }
-    }
+    for arg in args { if arg!="" { safe = safe.replace(arg,"[redacted]") } }
     let words = Vec.new<str>()
     for word in safe.split_whitespace() {
         let lower = word.lower()

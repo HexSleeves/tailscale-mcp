@@ -51,7 +51,7 @@ test "untrusted identifiers stay in their own URL segment" {
 }
 
 test "diagnostics keep credentials and command arguments private" {
-    assert diagnostic("invalid hostname --authkey=sample",["--authkey=sample"])=="invalid hostname"
+    assert diagnostic("invalid hostname --authkey=sample",sensitive(["up","--authkey=sample"]))=="invalid hostname"
     assert diagnostic("invalid token: sample",[])=="invalid"
     assert !diagnostic("denied sample",["sample"]).contains("sample")
 }
@@ -74,6 +74,8 @@ test "a full page preserves inventory order unless paging is requested" {
     let filtered = page(ds,parse(r#"{"limit":1,"online":false}"#)?)?
     assert field(filtered,"devices")==array([first])
     assert field(filtered,"total")==num(1)
+    let offset = page(ds,parse(r#"{"query":"a","offset":1}"#)?)?
+    assert field(offset,"devices")==array([])
     let invalid = parse(r#"[{"id":"a"},{}]"#)?
     assert (try page(invalid,parse(r#"{"limit":1}"#)?)) is .Err(_)
 }
@@ -90,5 +92,37 @@ test "inventory validation checks every row and nested item" {
         r#"{"id":"b","tags":[],"extra":true}"#
     ] {
         assert !valid(schema,array([good.clone(),parse(bad)?]))
+    }
+}
+
+test "connect distinguishes omitted and explicitly disabled options" {
+    let flags = connect_args(parse(r#"{"acceptDNS":false,"acceptRoutes":true}"#)?)?
+    assert flags.contains("--accept-dns=false")
+    assert flags.contains("--accept-routes=true")
+    assert connect_args(obj([]))?.len()==1
+}
+
+test "diagnostics redact longer user values before substrings and keep fixed arguments" {
+    let args = sensitive(["up","--hostname=host","--authkey=host-secret","--c=4","--timeout=1s"])
+    assert diagnostic("unsupported 4 host-secret host",args)=="unsupported 4 [redacted] [redacted]"
+    assert diagnostic("failed 4 peer4",sensitive(["ping","--c=4","peer4"]))=="failed 4 [redacted]"
+}
+
+test "health checks use the bind address and map wildcard to loopback" {
+    assert health_url("127.0.0.2","4000")?=="http://127.0.0.2:4000/health"
+    assert health_url("0.0.0.0","3000")?=="http://127.0.0.1:3000/health"
+    assert (try health_url("127.0.0.1","65536")) is .Err(_)
+}
+
+test "exit route approvals require a device but allow omitted routes" {
+    let registry = std.json.decode<Registry>(catalog())?
+    for spec in registry.tools.tools {
+        if spec.name=="manage_exit_nodes" {
+            for op in ["approve","revoke","advertise","stop_advertising"] {
+                assert !valid(spec.input_schema,obj([("operation",string(op))]))
+                assert valid(spec.input_schema,obj([("operation",string(op)),("deviceId",string("node"))]))
+                assert risk(spec.name,op,"")==2
+            }
+        }
     }
 }

@@ -122,12 +122,18 @@ fn dispatch(mut b: Backend, mut s: mcp.Session, move event: mcp.Event) needs { h
     }
 }
 
-fn worker(listener: std.os.Fd, b: Backend, s: mcp.Session, limit: std.sync.Shared<std.sync.Mutex<RateLimit>>) -> std.Result<(),Failure> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Client, std.sys.Process } {
+fn worker(listener: std.os.Fd, b: Backend, s: mcp.Session, limit: std.sync.Shared<std.sync.Mutex<RateLimit>>) -> std.Result<(),Failure> needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Client, std.sys.Process } {
     let state = std.sync.Shared.new_mutex<State>(State { backend:b.clone(), base:s.clone() })
     defer std.sync.Shared.release_mutex(move state)
-    provide { Server(state,limit) } {
-        http.serve_on(listener,http.ServeOptions {},{ _ => .Continue }) catch {
-            _ => return .Err(Failure { message:"HTTP worker failed" })
+    let pool = http.WorkerPool.new(http.WorkerConfig { workers:1, offload:http.OffloadOptions { max_in_flight:16 } }) ?? return .Err(Failure { message:"HTTP worker unavailable" })
+    defer pool.release()
+    provide { Worker(state,limit), http.Ticker.None, http.SseHub.None, http.PipeLane.None, Server, http.Exchange.FromApp, http.WorkerLane.FromPool(pool) } {
+        scope {
+            let worker = fork { pool.run() }
+            defer { pool.close(); std.tasks.Task.join_ok(move worker) }
+            http.serve_exchange_on(listener,http.ServeOptions {}) catch {
+                _ => return .Err(Failure { message:"HTTP worker failed" })
+            }
         }
         .Ok(())
     }
@@ -137,6 +143,7 @@ fn serve() needs { std.tasks.Tasks, http.Client, std.sys.Env, std.sys.Process, s
     let mode = env("MCP_TRANSPORT","stdio")
     let host = env("MCP_HTTP_BIND_HOST","127.0.0.1")
     let port = env("MCP_HTTP_PORT","3000")
+    let health = false
     let args = std.os.args()
     let i: u64 = 0
     while i < args.len() {
@@ -150,16 +157,17 @@ fn serve() needs { std.tasks.Tasks, http.Client, std.sys.Env, std.sys.Process, s
                 if flag=="--port" { port=args[i].clone() } else { host=args[i].clone() }
                 i+=1
             }
-            "--healthcheck" => {
-                let _ = send(http.ClientRequest.get("http://127.0.0.1:$port/health"),3000,"")?
-                return
-            }
+            "--healthcheck" => { health = true }
             "--help" | "-h" => {
                 std.sys.Stdio.eprintln("tailnet [--stdio | --healthcheck | --http --host 127.0.0.1 --port 3000]")
                 return
             }
             _ => fail Failure { message:"Unknown command line option" }
         }
+    }
+    if health {
+        let _ = send(http.ClientRequest.get(health_url(host,port)?),3000,"")?
+        return
     }
     let b = backend()?
     let s = session(catalog())?
@@ -194,4 +202,12 @@ pub fn main() -> u8 {
             _ => { std.sys.Stdio.eprintln("Server initialization or I/O failed"); 1 }
         }
     }
+}
+
+fn health_url(host: str, port: str) -> str fails { Failure } {
+    let n = std.num.parse_u64(port) ?? 0
+    require(n>0 && n<=65535,"Invalid port")?
+    let addr = std.sys.Ipv4Addr.parse(host) ?? fail Failure { message:"Expected IPv4 bind address" }
+    let ip = if addr.bits()==0 { "127.0.0.1" } else { addr.text() }
+    "http://$ip:$n/health"
 }

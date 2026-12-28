@@ -56,10 +56,11 @@ fn target(s: str) -> str fails { Failure } {
 fn message(s: str) -> std.json.Value { obj([("message",string(s))]) }
 fn data(v: std.json.Value) -> std.json.Value { obj([("data",if v.is_null() { message("Operation completed") } else { v.clone() })]) }
 
-fn connect(b: Backend, a: std.json.Value) -> std.json.Value needs { std.sys.Process } fails { Failure } {
+fn connect_args(a: std.json.Value) -> Vec<str> fails { Failure } {
     let args: Vec<str> = ["up"]
-    if field(a,"acceptRoutes")==.Bool(true) { args.push("--accept-routes") }
-    if field(a,"acceptDNS")==.Bool(true) { args.push("--accept-dns") }
+    for (key,flag) in [("acceptRoutes","accept-routes"),("acceptDNS","accept-dns")] {
+        if field(a,key) is .Bool(value) { args.push("--$flag=$value") }
+    }
     for (k,flag) in [("loginServer","login-server"),("hostname","hostname"),("authKey","authkey")] {
         let value = text(a,k)
         if value!="" { require(value.trim()!="","Empty CLI option")?; args.push("--$flag=$value") }
@@ -74,8 +75,7 @@ fn connect(b: Backend, a: std.json.Value) -> std.json.Value needs { std.sys.Proc
         routes.push(route.clone())
     }
     if routes.len()>0 { args.push("--advertise-routes=${std.text.join(routes,",")}") }
-    let _ = cli(b,move args)?
-    message("Connected")
+    args
 }
 
 fn no_errors(v: std.json.Value) -> bool {
@@ -123,9 +123,12 @@ fn device_tool(mut b: Backend, name: str, a: std.json.Value, op: str, action: st
     if name=="manage_routes" || name=="manage_exit_nodes" {
         let routes = get(mut b,"$path/routes")?
         let current = route_list(routes,"enabledRoutes")?
-        let update = changed(current,values(field(a,"routes")),action=="enable" || op=="advertise")
+        let requested: Vec<std.json.Value> = if name=="manage_exit_nodes" && field(a,"routes").is_null() {
+            [string("0.0.0.0/0"),string("::/0")]
+        } else { values(field(a,"routes")) }
+        let update = changed(current,requested,action=="enable" || op=="approve" || op=="advertise")
         let _ = api(mut b,.Post,"$path/routes",obj([("routes",array(move update))]))?
-        let reply = message("Updated routes for $id")
+        let reply = message("Updated route approvals for $id")
         return if name=="manage_routes" { reply } else { data(reply) }
     }
     let raw = get(mut b,path)?
@@ -173,9 +176,9 @@ fn run(mut b: Backend, name: str, a: std.json.Value) -> std.json.Value needs { h
         }
         "get_tailnet_info" => obj([("tailnet",summary(mut b)?)]),
         "configuration_history" => history(mut b,a)?,
-        "device_key_expiry" => expiry(devices(mut b,true,true)?,a),
+        "device_key_expiry" => expiry(devices(mut b,true)?,a),
         "tailnet_health" => {
-            let ds = devices(mut b,true,true)?
+            let ds = devices(mut b,true)?
             let online: u64 = 0
             let offline: u64 = 0
             let denied: u64 = 0
@@ -187,6 +190,9 @@ fn run(mut b: Backend, name: str, a: std.json.Value) -> std.json.Value needs { h
             obj([("total",num(ds.len())),("online",num(online)),("offline",num(offline)),("unknown",num(ds.len()-online-offline)),("unauthorized",num(denied))])
         }
         "get_network_status" | "list_local_peers" => {
+            if name=="get_network_status" && text(a,"format")=="summary" {
+                return obj([("status",string(cli(b,["status"])?))])
+            }
             let status = parse(cli(b,["status","--json"])?)?
             if name=="get_network_status" { return obj([("status",status)]) }
             let peers = field(status,"Peer")
@@ -195,7 +201,7 @@ fn run(mut b: Backend, name: str, a: std.json.Value) -> std.json.Value needs { h
             obj([("source",string("cli")),("complete",.Bool(false)),("devices",array(move ds))])
         }
         "ping_peer" => message(cli(b,["ping","--c=${number(a,"count",4)}","--timeout=1s",target(text(a,"target"))?])?),
-        "connect_network" => connect(b,a)?,
+        "connect_network" => { let _ = cli(b,connect_args(a)?)?; message("Connected") }
         "disconnect_network" => message(cli(b,["down"])?),
         "get_version" => {
             match try cli(b,["version"]) {
@@ -230,11 +236,7 @@ fn run(mut b: Backend, name: str, a: std.json.Value) -> std.json.Value needs { h
             }
             data(api(mut b,.Post,path,obj([(output,field(a,input))]))?)
         }
-        "manage_file_sharing" => {
-            let path = "$tail/settings"
-            if op=="get_status" { return data(get(mut b,path)?) }
-            data(api(mut b,.Post,path,obj([("fileSharing",.Bool(op=="enable"))]))?)
-        }
+        "manage_file_sharing" => fail Failure { message:"Taildrop settings are unsupported by the Tailscale API. Use the admin console." },
         "manage_keys" | "manage_webhooks" => {
             let key = name=="manage_keys"
             let path = if key { "$tail/keys" } else { "$tail/webhooks" }
@@ -248,7 +250,7 @@ fn run(mut b: Backend, name: str, a: std.json.Value) -> std.json.Value needs { h
         "manage_exit_nodes" => {
             if op=="list" {
                 let ds = Vec.new<std.json.Value>()
-                for d in devices(mut b,true,true)? {
+                for d in devices(mut b,true)? {
                     let rs = values(field(d,"advertisedRoutes"))
                     if rs.contains(string("0.0.0.0/0")) || rs.contains(string("::/0")) { ds.push(d.clone()) }
                 }

@@ -48,8 +48,8 @@ priv fn inventory(mut b: Backend, full: bool) -> std.json.Value needs { http.Cli
     field(get(mut b,path)?,"devices")
 }
 
-priv fn devices(mut b: Backend, full: bool, routes: bool) -> Vec<std.json.Value> needs { http.Client, std.sys.Clock } fails { Failure } {
-    let list = inventory(mut b,full)?
+priv fn devices(mut b: Backend, routes: bool) -> Vec<std.json.Value> needs { http.Client, std.sys.Clock } fails { Failure } {
+    let list = inventory(mut b,routes)?
     let .List { items } = list else { fail Failure { message:"Invalid inventory" } }
     let out = Vec.with_capacity<std.json.Value>(items.len())
     for i in 0..items.len() { out.push(device(items.get(i),routes)?) }
@@ -86,14 +86,21 @@ fn page(list: std.json.Value, a: std.json.Value) -> std.json.Value fails { Failu
         } else {
             let d = device(row,routes)?
             if !filter || matches(d,a) {
-                if paged { index.push((text(d,"id"),i)) } else { items.push(move d) }
+                items.push(move d)
             }
         }
     }
-    let total = if paged { index.len() } else { items.len() }
+    let total = if paged && !filter { index.len() } else { items.len() }
     let start = std.num.min<u64>(total,number(a,"offset",0))
     let end = std.num.min<u64>(total,start+number(a,"limit",total))
-    if paged {
+    if paged && filter {
+        items.sort_by_key({ d => text(d,"id") })
+        if start!=0 || end!=total {
+            let selected = Vec.with_capacity<std.json.Value>(end-start)
+            for i in start..end { selected.push(items[i].clone()) }
+            items = move selected
+        }
+    } else if paged {
         index.sort_by_key({ pair => pair.0.clone() })
         for i in start..end { items.push(device(rows.get(index[i].1),routes)?) }
     }
@@ -108,7 +115,7 @@ fn summary(mut b: Backend) -> std.json.Value needs { http.Client, std.sys.Clock 
     out.push("source",string("rest"))
     out.push("complete",.Bool(complete))
     out.push("unavailable",if complete { array([]) } else { array([string("settings")]) })
-    out.push("devices",array(devices(mut b,false,true)?))
+    out.push("devices",array(devices(mut b,true)?))
     for k in ["name","organization","dns","fileSharing","networkLockEnabled","magicDNSEnabled"] {
         let x = field(settings,k)
         let ok = match k { "name" | "organization" => x.is_str(), "dns" => !x.is_null(), _ => x.is_bool() }
@@ -121,11 +128,11 @@ fn resource(mut b: Backend, uri: str) -> str needs { http.Client, std.sys.Clock 
     let path = "${b.tail}/acl"
     match uri {
         "tailscale://tailnet/summary" => summary(mut b)?.encode(),
-        "tailscale://devices" => obj([("devices",array(devices(mut b,false,true)?)),("source",string("rest")),("complete",.Bool(true))]).encode(),
+        "tailscale://devices" => obj([("devices",array(devices(mut b,true)?)),("source",string("rest")),("complete",.Bool(true))]).encode(),
         "tailscale://acl/current" => get(mut b,path)?.as_str() ?? "",
         _ => {
             let id = segment(uri.strip_prefix("tailscale://devices/") ?? "")?
-            obj([("device",device(get(mut b,"device/$id")?,true)?)]).encode()
+            obj([("device",device(get(mut b,"device/$id?fields=all")?,true)?)]).encode()
         }
     }
 }

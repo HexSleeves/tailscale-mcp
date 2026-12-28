@@ -296,11 +296,9 @@ fn catalog() -> str {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "properties": {
             "acceptRoutes": {
-              "default": false,
               "type": "boolean"
             },
             "acceptDNS": {
-              "default": false,
               "type": "boolean"
             },
             "hostname": {
@@ -729,12 +727,7 @@ fn catalog() -> str {
         "inputSchema": {
           "type": "object",
           "$schema": "https://json-schema.org/draft/2020-12/schema",
-          "properties": {
-            "includeDetails": {
-              "default": false,
-              "type": "boolean"
-            }
-          }
+          "properties": {}
         },
         "annotations": {
           "readOnlyHint": true
@@ -868,7 +861,7 @@ fn catalog() -> str {
       {
         "name": "manage_file_sharing",
         "title": "Manage File Sharing",
-        "description": "Read or update tailnet file sharing settings.",
+        "description": "Unsupported by the Tailscale API. Configure Taildrop in the admin console.",
         "inputSchema": {
           "type": "object",
           "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -901,7 +894,7 @@ fn catalog() -> str {
       {
         "name": "manage_exit_nodes",
         "title": "Manage Exit Nodes",
-        "description": "List exit nodes, set local exit node, or advertise routes.",
+        "description": "List exit nodes, select a local exit node, or approve or revoke routes. Legacy advertise and stop_advertising are aliases for approve and revoke. These operations do not change device advertisements.",
         "inputSchema": {
           "type": "object",
           "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -913,7 +906,9 @@ fn catalog() -> str {
                 "set",
                 "clear",
                 "advertise",
-                "stop_advertising"
+                "stop_advertising",
+                "approve",
+                "revoke"
               ]
             },
             "deviceId": {
@@ -926,7 +921,11 @@ fn catalog() -> str {
               "items": {
                 "type": "string",
                 "minLength": 1
-              }
+              },
+              "default": [
+                "0.0.0.0/0",
+                "::/0"
+              ]
             }
           },
           "required": [
@@ -965,20 +964,6 @@ fn catalog() -> str {
               "if": {
                 "properties": {
                   "operation": {
-                    "const": "advertise"
-                  }
-                }
-              },
-              "then": {
-                "required": [
-                  "routes"
-                ]
-              }
-            },
-            {
-              "if": {
-                "properties": {
-                  "operation": {
                     "const": "stop_advertising"
                   }
                 }
@@ -993,13 +978,16 @@ fn catalog() -> str {
               "if": {
                 "properties": {
                   "operation": {
-                    "const": "stop_advertising"
+                    "enum": [
+                      "approve",
+                      "revoke"
+                    ]
                   }
                 }
               },
               "then": {
                 "required": [
-                  "routes"
+                  "deviceId"
                 ]
               }
             }
