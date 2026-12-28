@@ -14,6 +14,7 @@ const upstream = Bun.serve({
   },
 });
 const token = "fixture".repeat(6);
+const executable = resolve(process.argv[2] ?? "dist/server");
 const legacy = "2025-11-25";
 async function check(mode: "stdio" | "http", version: string) {
   const modern = version !== legacy;
@@ -28,7 +29,7 @@ async function check(mode: "stdio" | "http", version: string) {
   });
   const url = new URL("/mcp", probe.url);
   await probe.stop(true);
-  const child = Bun.spawn([resolve("dist/server")], {
+  const child = Bun.spawn([executable], {
     cwd: "/tmp",
     env: {
       DOTENV_CONFIG_PATH: "/dev/null",
@@ -43,7 +44,7 @@ async function check(mode: "stdio" | "http", version: string) {
     stdout: "pipe",
     stderr: "inherit",
   });
-  const lines = createInterface({ input: Readable.fromWeb(child.stdout) })[
+  const lines = createInterface({ input: Readable.from(child.stdout) })[
     Symbol.asyncIterator
   ]();
   let id = 0;
@@ -62,7 +63,9 @@ async function check(mode: "stdio" | "http", version: string) {
       child.stdin.write(`${body}\n`);
       await child.stdin.flush();
       if (notification) return;
-      return JSON.parse((await lines.next()).value);
+      const line = await lines.next();
+      assert(!line.done, `Server closed stdout before replying to ${method}`);
+      return JSON.parse(line.value);
     }
     const res = await fetch(url, {
       method: "POST",

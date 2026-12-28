@@ -1,0 +1,141 @@
+use crate::{Res, time};
+use wire::{Json, obj, text};
+
+fn tag(value: &str) -> bool {
+    let Some(name) = value.strip_prefix("tag:") else {
+        return false;
+    };
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn pattern_matches(pattern: &str, value: &str) -> bool {
+    if pattern == "^tag:[a-zA-Z][a-zA-Z0-9-]*$" {
+        return tag(value);
+    }
+    // The catalog splits the RFC3339 format and fractional precision into two patterns.
+    if pattern.starts_with("^(?:(?:\\d\\d") || pattern.starts_with("^[^.]*(\\.") {
+        return time::timestamp(value).is_some();
+    }
+    false
+}
+
+pub fn valid(schema: &Json, value: &Json) -> bool {
+    if let Some(expected) = schema.get("const") {
+        if value != expected {
+            return false;
+        }
+    }
+    if let Some(choices) = schema.get("enum") {
+        if !choices.items().contains(value) {
+            return false;
+        }
+    }
+    if let Some(options) = schema.get("anyOf") {
+        if !options.items().iter().any(|option| valid(option, value)) {
+            return false;
+        }
+    }
+    for condition in schema.field("allOf").items() {
+        if !valid(condition, value) {
+            return false;
+        }
+    }
+    if let Some(test) = schema.get("if") {
+        if valid(test, value) && !valid(schema.field("then"), value) {
+            return false;
+        }
+    }
+    if let Some(pattern) = schema.get("pattern") {
+        if !pattern_matches(pattern.as_str().unwrap_or(""), value.as_str().unwrap_or("")) {
+            return false;
+        }
+    }
+    match schema.string("type") {
+        "null" => matches!(value, Json::Null),
+        "boolean" => matches!(value, Json::Bool(_)),
+        "integer" => match value.integer() {
+            Some(n) => {
+                n >= schema.field("minimum").integer().unwrap_or(0)
+                    && n <= schema.field("maximum").integer().unwrap_or(usize::MAX)
+            }
+            None => false,
+        },
+        "string" => match value.as_str() {
+            Some(s) => match schema.field("minLength").integer() {
+                Some(n) => s.chars().count() >= n,
+                None => true,
+            },
+            None => false,
+        },
+        "array" => {
+            let Json::Array(items) = value else {
+                return false;
+            };
+            let item_schema = schema.field("items");
+            items.len() >= schema.field("minItems").integer().unwrap_or(0)
+                && items.iter().all(|item| valid(item_schema, item))
+        }
+        "object" | "" => {
+            if schema.string("type") == "object" && !matches!(value, Json::Object(_)) {
+                return false;
+            }
+            for field in schema.field("required").items() {
+                if value.get(field.as_str().unwrap_or("")).is_none() {
+                    return false;
+                }
+            }
+            let properties = schema.field("properties");
+            for (name, rule) in properties.fields() {
+                if let Some(item) = value.get(name) {
+                    if !valid(rule, item) {
+                        return false;
+                    }
+                }
+            }
+            if matches!(schema.get("additionalProperties"), Some(Json::Bool(false))) {
+                return value
+                    .fields()
+                    .iter()
+                    .all(|(k, _)| properties.get(k).is_some());
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+pub fn arguments(schema: &Json, raw: &Json) -> Res<Json> {
+    if !matches!(raw, Json::Object(_)) {
+        return Err("Expected an arguments object");
+    }
+    let mut args = obj([]);
+    // Apply defaults in handlers so omitted CLI flags stay distinct from explicit false.
+    for (key, _) in schema.field("properties").fields() {
+        let Some(value) = raw.get(key) else {
+            continue;
+        };
+        let normalized = match key.as_str() {
+            "deviceId" | "webhookId" | "keyId" | "query" | "tag" | "os" | "target" | "policy" => {
+                text(value.as_str().ok_or("Expected text")?.trim())
+            }
+            "routes" | "tags" | "nameservers" | "searchPaths" => {
+                let Json::Array(items) = value else {
+                    return Err("Expected an array");
+                };
+                let mut list = Vec::new();
+                for item in items {
+                    list.push(text(item.as_str().ok_or("Expected text")?.trim()));
+                }
+                Json::Array(list)
+            }
+            _ => value.clone(),
+        };
+        args.put(key, normalized);
+    }
+    if !valid(schema, &args) {
+        return Err("Invalid or missing tool argument");
+    }
+    Ok(args)
+}

@@ -1,0 +1,202 @@
+use super::Json;
+
+struct Parser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    remaining: usize,
+}
+
+pub fn parse(input: &str) -> Result<Json, &'static str> {
+    let mut p = Parser {
+        bytes: input.as_bytes(),
+        pos: 0,
+        remaining: 1_000_000,
+    };
+    let value = p.value(0).ok_or("Invalid JSON")?;
+    p.space();
+    if p.pos != p.bytes.len() {
+        return Err("Unexpected trailing data");
+    }
+    Ok(value)
+}
+
+impl<'a> Parser<'a> {
+    fn peek(&self) -> u8 {
+        self.bytes.get(self.pos).copied().unwrap_or(0)
+    }
+
+    fn eat(&mut self, byte: u8) -> bool {
+        if self.peek() != byte {
+            return false;
+        }
+        self.pos += 1;
+        true
+    }
+
+    fn space(&mut self) {
+        while matches!(self.peek(), b' ' | b'\n' | b'\t' | b'\r') {
+            self.pos += 1;
+        }
+    }
+
+    fn value(&mut self, depth: usize) -> Option<Json> {
+        if depth > 64 || self.remaining == 0 {
+            return None;
+        }
+        self.remaining -= 1;
+        self.space();
+        match self.peek() {
+            b'{' => self.object(depth),
+            b'[' => {
+                self.pos += 1;
+                self.space();
+                let mut items = Vec::new();
+                if !self.eat(b']') {
+                    loop {
+                        items.push(self.value(depth + 1)?);
+                        self.space();
+                        if self.eat(b']') {
+                            break;
+                        }
+                        if !self.eat(b',') {
+                            return None;
+                        }
+                    }
+                }
+                Some(Json::Array(items))
+            }
+            b'"' => Some(Json::Text(self.string()?)),
+            b't' => self.literal(b"true", Json::Bool(true)),
+            b'f' => self.literal(b"false", Json::Bool(false)),
+            b'n' => self.literal(b"null", Json::Null),
+            b'-' | b'0'..=b'9' => self.number(),
+            _ => None,
+        }
+    }
+
+    fn object(&mut self, depth: usize) -> Option<Json> {
+        self.pos += 1;
+        self.space();
+        let mut pairs = Vec::new();
+        if !self.eat(b'}') {
+            loop {
+                self.space();
+                let name = self.string()?;
+                self.space();
+                if !self.eat(b':') {
+                    return None;
+                }
+                pairs.push((name, self.value(depth + 1)?));
+                self.space();
+                if self.eat(b'}') {
+                    break;
+                }
+                if !self.eat(b',') {
+                    return None;
+                }
+            }
+        }
+        // Duplicate members can make the permission check and the receiver disagree.
+        let mut keys: Vec<&str> = pairs.iter().map(|(key, _)| key.as_str()).collect();
+        keys.sort_unstable();
+        if keys.windows(2).any(|w| w[0] == w[1]) {
+            return None;
+        }
+        Some(Json::Object(pairs))
+    }
+
+    fn literal(&mut self, word: &[u8], value: Json) -> Option<Json> {
+        if !self.bytes[self.pos..].starts_with(word) {
+            return None;
+        }
+        self.pos += word.len();
+        Some(value)
+    }
+
+    fn digits(&mut self) -> Option<()> {
+        let start = self.pos;
+        while self.peek().is_ascii_digit() {
+            self.pos += 1;
+        }
+        if self.pos == start { None } else { Some(()) }
+    }
+
+    fn number(&mut self) -> Option<Json> {
+        let start = self.pos;
+        self.eat(b'-');
+        if !self.eat(b'0') {
+            self.digits()?;
+        }
+        if self.eat(b'.') {
+            self.digits()?;
+        }
+        if self.eat(b'e') || self.eat(b'E') {
+            if !self.eat(b'+') {
+                self.eat(b'-');
+            }
+            self.digits()?;
+        }
+        // Preserve request IDs and opaque configuration numbers without rounding through f64.
+        Some(Json::Number(
+            std::str::from_utf8(&self.bytes[start..self.pos])
+                .ok()?
+                .to_owned(),
+        ))
+    }
+
+    fn string(&mut self) -> Option<String> {
+        if !self.eat(b'"') {
+            return None;
+        }
+        let mut out = String::new();
+        loop {
+            let start = self.pos;
+            while self.peek() >= 32 && self.peek() != b'"' && self.peek() != b'\\' {
+                self.pos += 1;
+            }
+            out.push_str(std::str::from_utf8(&self.bytes[start..self.pos]).ok()?);
+            if self.eat(b'"') {
+                return Some(out);
+            }
+            if !self.eat(b'\\') {
+                return None;
+            }
+            let escaped = self.peek();
+            self.pos += 1;
+            out.push(match escaped {
+                b'"' | b'\\' | b'/' => escaped as char,
+                b'b' => '\u{8}',
+                b'f' => '\u{c}',
+                b'n' => '\n',
+                b'r' => '\r',
+                b't' => '\t',
+                b'u' => self.unicode()?,
+                _ => return None,
+            });
+        }
+    }
+
+    fn hex4(&mut self) -> Option<u32> {
+        let mut code = 0;
+        for _ in 0..4 {
+            code = code * 16 + (self.peek() as char).to_digit(16)?;
+            self.pos += 1;
+        }
+        Some(code)
+    }
+
+    fn unicode(&mut self) -> Option<char> {
+        let mut code = self.hex4()?;
+        if (0xd800..=0xdbff).contains(&code) {
+            if !self.eat(b'\\') || !self.eat(b'u') {
+                return None;
+            }
+            let low = self.hex4()?;
+            if !(0xdc00..=0xdfff).contains(&low) {
+                return None;
+            }
+            code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+        }
+        char::from_u32(code)
+    }
+}

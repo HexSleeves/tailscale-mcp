@@ -1,0 +1,56 @@
+use super::{obj, parse, text};
+
+#[test]
+fn decodes_unicode_and_escapes_control_characters() {
+    let decoded = parse(r#"{"s":"\ud83e\udd89\t\n\"\\\u0000"}"#).unwrap();
+    assert_eq!(decoded.string("s"), "🦉\t\n\"\\\0");
+    let encoded = obj([("line\nbreak", text("é\0\t\\\""))]).encode();
+    assert_eq!(encoded, r#"{"line\nbreak":"é\u0000\t\\\""}"#);
+}
+
+#[test]
+fn rejects_ambiguous_members_and_malformed_input() {
+    for input in [
+        r#"{"id":1,"\u0069d":2}"#,
+        r#""\ud83d""#,
+        r#""\ud800\u0030""#,
+        r#""\udc00""#,
+        "\"\n\"",
+        r#""\u"#,
+        r#""\"#,
+        "1e+",
+        "01",
+        "-",
+        "1.",
+        "[,]",
+        "[1,]",
+        "true false",
+        "{}\0",
+    ] {
+        assert!(parse(input).is_err());
+    }
+}
+
+#[test]
+fn bounds_nesting() {
+    let boundary = format!("{}0{}", "[".repeat(64), "]".repeat(64));
+    assert!(parse(&boundary).is_ok());
+    assert!(parse(&format!("[{}]", boundary)).is_err());
+}
+
+#[test]
+fn preserves_opaque_numbers_and_ids_without_floating_point_rounding() {
+    let parsed = parse(r#"{"id":18446744073709551617,"value":-1.0000000001e+15}"#).unwrap();
+    assert_eq!(parsed.field("id").encode(), "18446744073709551617");
+    assert_eq!(parsed.field("value").encode(), "-1.0000000001e+15");
+}
+
+#[test]
+fn integer_constraints_use_the_exact_decimal_value() {
+    for input in ["10", "10.0", "100e-1", "0.1e+2"] {
+        assert_eq!(parse(input).unwrap().integer(), Some(10));
+    }
+    for input in ["10.00000000000000001", "9.99", "-10", "1e1000", "1e-999"] {
+        assert_eq!(parse(input).unwrap().integer(), None);
+    }
+}

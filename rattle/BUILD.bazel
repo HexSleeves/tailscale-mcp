@@ -1,0 +1,26 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "native",
+    srcs = ["native.c"],
+    copts = ["-std=c11", "-Wall", "-Wextra", "-Werror"],
+    linkopts = ["-lcurl", "-lcrypto"],
+)
+
+rattle_binary(
+    name = "tailscale_mcp",
+    axioms = [
+        "tailscale_mcp::native::fetch_bytes",
+        "tailscale_mcp::native::init_http",
+        "tailscale_mcp::native::run_bytes",
+        "tailscale_mcp::native::same_token",
+        "tailscale_mcp::native::take_output",
+    ],
+    cc_deps = [":native"],
+    foreign_stack = 524288,
+    deps = [
+        "//wire",
+        "@rattle//library/std",
+    ],
+)

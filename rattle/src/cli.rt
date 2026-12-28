@@ -1,0 +1,152 @@
+use crate::{Res, Server, config, inventory, native};
+use std::net::IpAddr;
+use wire::{Json, obj, parse, text};
+
+pub fn message(s: &str) -> Json {
+    obj([("message", text(s))])
+}
+
+fn target(s: &str) -> Res<&str> {
+    if s.parse::<IpAddr>().is_ok() {
+        return Ok(s);
+    }
+    if s.contains(':')
+        || s.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        || config::hostname(s).is_none()
+    {
+        return Err("Invalid Tailscale peer");
+    }
+    Ok(s)
+}
+
+fn cidr(s: &str) -> bool {
+    let Some((ip, bits)) = s.split_once('/') else {
+        return false;
+    };
+    if !bits.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let Ok(width) = bits.parse::<u8>() else {
+        return false;
+    };
+    match ip.parse::<IpAddr>() {
+        Ok(IpAddr::V4(_)) => width <= 32,
+        Ok(IpAddr::V6(_)) => width <= 128,
+        _ => false,
+    }
+}
+
+impl Server {
+    fn cli(&self, args: &[String], input: &str) -> Res<String> {
+        native::run(&self.cfg.cli, args, input, self.cfg.cli_timeout)
+    }
+
+    fn connect(&self, input: &Json) -> Res<Json> {
+        let mut args = vec!["up".to_owned()];
+        for (key, flag) in [
+            ("acceptRoutes", "--accept-routes"),
+            ("acceptDNS", "--accept-dns"),
+        ] {
+            match input.field(key) {
+                Json::Bool(true) => args.push(flag.to_owned()),
+                Json::Bool(false) => args.push(format!("{}=false", flag)),
+                _ => {}
+            }
+        }
+        let hostname = input.string("hostname");
+        if !hostname.is_empty() {
+            if config::hostname(hostname).is_none() || hostname.contains(':') {
+                return Err("Invalid hostname");
+            }
+            args.push(format!("--hostname={}", hostname));
+        }
+        let login = input.string("loginServer");
+        if !login.is_empty() {
+            if !config::secure_origin(login) {
+                return Err("Invalid login server");
+            }
+            args.push(format!("--login-server={}", login));
+        }
+        let mut routes = Vec::new();
+        for route in input.field("advertiseRoutes").items() {
+            let s = route.as_str().ok_or("Invalid route")?;
+            if !cidr(s) {
+                return Err("Invalid CIDR route");
+            }
+            routes.push(s);
+        }
+        if input.get("advertiseRoutes").is_some() {
+            args.push(format!("--advertise-routes={}", routes.join(",")));
+        }
+        let key = input.string("authKey");
+        if !key.is_empty() {
+            if key.len() > 1000 || !key.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err("Invalid auth key");
+            }
+            // Keep the auth key out of the process list.
+            args.push("--auth-key=file:/dev/stdin".to_owned());
+        }
+        self.cli(&args, key)?;
+        Ok(message("Connected"))
+    }
+
+    pub fn network(&self, name: &str, args: &Json) -> Res<Json> {
+        match name {
+            "get_network_status" | "list_local_peers" => {
+                let raw = self.cli(&["status".to_owned(), "--json".to_owned()], "")?;
+                let status = parse(&raw)?;
+                if !matches!(status, Json::Object(_)) {
+                    return Err("Invalid CLI status");
+                }
+                if name == "get_network_status" {
+                    return Ok(obj([("status", status)]));
+                }
+                let peers = status.field("Peer");
+                if !matches!(peers, Json::Null | Json::Object(_)) {
+                    return Err("Invalid CLI peers");
+                }
+                let mut items = Vec::new();
+                for (_, peer) in peers.fields() {
+                    items.push(inventory::device(peer, true)?);
+                }
+                Ok(obj([
+                    ("source", text("cli")),
+                    ("complete", Json::Bool(false)),
+                    ("devices", Json::Array(items)),
+                ]))
+            }
+            "ping_peer" => {
+                let count = args.field("count").integer().unwrap_or(4);
+                let peer = target(args.string("target"))?;
+                Ok(message(&self.cli(
+                    &[
+                        "ping".to_owned(),
+                        format!("--c={}", count),
+                        "--timeout=1s".to_owned(),
+                        peer.to_owned(),
+                    ],
+                    "",
+                )?))
+            }
+            "connect_network" => self.connect(args),
+            "disconnect_network" => Ok(message(&self.cli(&["down".to_owned()], "")?)),
+            "get_version" => match self.cli(&["version".to_owned()], "") {
+                Ok(version) => Ok(message(&version)),
+                Err("CLI unavailable" | "Tailscale CLI failed") => Ok(message(
+                    r#"{"version":"Tailscale API v2","cliAvailable":false}"#,
+                )),
+                Err(error) => Err(error),
+            },
+            "manage_exit_nodes" => {
+                let node = match args.string("operation") {
+                    "set" => target(args.string("deviceId"))?,
+                    "clear" => "",
+                    _ => return Err("Invalid exit node operation"),
+                };
+                let output = self.cli(&["set".to_owned(), format!("--exit-node={}", node)], "")?;
+                Ok(obj([("data", message(&output))]))
+            }
+            _ => Err("Unknown CLI tool"),
+        }
+    }
+}

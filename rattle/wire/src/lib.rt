@@ -1,0 +1,195 @@
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+mod parse;
+
+#[cfg(test)]
+mod tests;
+
+pub use parse::parse;
+
+#[derive(Clone, PartialEq)]
+pub enum Json {
+    Null,
+    Bool(bool),
+    Number(String),
+    Text(String),
+    Array(Vec<Json>),
+    Object(Vec<(String, Json)>),
+}
+
+pub fn text(value: &str) -> Json {
+    Json::Text(value.to_owned())
+}
+
+pub fn num(value: usize) -> Json {
+    Json::Number(value.to_string())
+}
+
+pub fn obj<const N: usize>(fields: [(&str, Json); N]) -> Json {
+    let mut out = Vec::with_capacity(N);
+    for (name, value) in fields {
+        out.push((name.to_owned(), value));
+    }
+    Json::Object(out)
+}
+
+static NULL: Json = Json::Null;
+
+impl Json {
+    pub fn fields(&self) -> &[(String, Json)] {
+        match self {
+            Json::Object(fields) => fields.as_slice(),
+            _ => &[],
+        }
+    }
+
+    pub fn items(&self) -> &[Json] {
+        match self {
+            Json::Array(items) => items.as_slice(),
+            _ => &[],
+        }
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::Text(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn integer(&self) -> Option<usize> {
+        usize::try_from(self.signed_integer()?).ok()
+    }
+
+    pub fn signed_integer(&self) -> Option<i128> {
+        match self {
+            Json::Number(n) => {
+                if let Ok(i) = n.parse::<i128>() {
+                    return Some(i);
+                }
+                // JSON Schema accepts 1.0 and 10e-1 as integers. Avoid rounding a
+                // nearby decimal into an accepted count, limit or request id.
+                let (mantissa, exponent) = n.split_once(['e', 'E']).unwrap_or((n, "0"));
+                let mut digits = mantissa.replace('.', "");
+                if digits.bytes().all(|b| b == b'0' || b == b'-') {
+                    return Some(0);
+                }
+                let decimals = mantissa.split_once('.').map_or(0, |(_, f)| f.len());
+                let shift = exponent
+                    .parse::<isize>()
+                    .ok()?
+                    .checked_sub(decimals as isize)?;
+                if shift < 0 {
+                    let end = digits.len().checked_sub(shift.unsigned_abs())?;
+                    if !digits[end..].bytes().all(|b| b == b'0') {
+                        return None;
+                    }
+                    digits.truncate(end);
+                }
+                let scale = u32::try_from(shift.max(0)).ok()?;
+                digits
+                    .parse::<i128>()
+                    .ok()?
+                    .checked_mul(10i128.checked_pow(scale)?)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Json> {
+        for (name, value) in self.fields() {
+            if name == key {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    pub fn field(&self, key: &str) -> &Json {
+        self.get(key).unwrap_or(&NULL)
+    }
+
+    pub fn string(&self, key: &str) -> &str {
+        self.field(key).as_str().unwrap_or("")
+    }
+
+    pub fn put(&mut self, key: &str, value: Json) {
+        if let Json::Object(fields) = self {
+            for (name, existing) in fields.iter_mut() {
+                if name == key {
+                    *existing = value;
+                    return;
+                }
+            }
+            fields.push((key.to_owned(), value));
+        }
+    }
+
+    pub fn take(&mut self, key: &str) -> Json {
+        if let Json::Object(fields) = self {
+            if let Some(i) = fields.iter().position(|(name, _)| name == key) {
+                return fields.remove(i).1;
+            }
+        }
+        Json::Null
+    }
+
+    pub fn encode(&self) -> String {
+        let mut out = String::new();
+        self.append(&mut out);
+        out
+    }
+
+    fn append(&self, out: &mut String) {
+        match self {
+            Json::Null => out.push_str("null"),
+            Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Json::Number(n) => out.push_str(n),
+            Json::Text(s) => quote(s, out),
+            Json::Array(items) => {
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i != 0 {
+                        out.push(',');
+                    }
+                    item.append(out);
+                }
+                out.push(']');
+            }
+            Json::Object(fields) => {
+                out.push('{');
+                for (i, (key, value)) in fields.iter().enumerate() {
+                    if i != 0 {
+                        out.push(',');
+                    }
+                    quote(key, out);
+                    out.push(':');
+                    value.append(out);
+                }
+                out.push('}');
+            }
+        }
+    }
+}
+
+fn quote(s: &str, out: &mut String) {
+    out.push('"');
+    let mut start = 0;
+    for (i, byte) in s.bytes().enumerate() {
+        if byte == b'"' || byte == b'\\' || byte < 32 {
+            out.push_str(&s[start..i]);
+            match byte {
+                b'"' => out.push_str("\\\""),
+                b'\\' => out.push_str("\\\\"),
+                b'\n' => out.push_str("\\n"),
+                b'\r' => out.push_str("\\r"),
+                b'\t' => out.push_str("\\t"),
+                _ => out.push_str(&format!("\\u{:04x}", byte)),
+            }
+            start = i + 1;
+        }
+    }
+    out.push_str(&s[start..]);
+    out.push('"');
+}
