@@ -56,3 +56,4 @@ junit.xml
 # Do NOT ignore files needed for the build process itself.
 # For example, your esbuild.config.js, tsconfig.json, or postcss.config.js
 # must NOT be listed here, as they are required by the `npm run build` step.
+target

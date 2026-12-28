@@ -6,7 +6,7 @@ network namespace, then exposes it privately with Tailscale Serve.
 ## Files
 
 - `docker-compose.yml`: Tailscale sidecar plus MCP app container.
-- `Dockerfile`: optional distroless image that runs a Bun-compiled binary.
+- The [root Dockerfile](../Dockerfile) builds the non-root Rust image.
 - `tailscale/render-serve-config.sh`: renders private Serve config for HTTPS on
   port `443`.
 - `acl/policy.hujson`: minimal ACL example for `tag:mcp-server`.
@@ -24,6 +24,8 @@ Set these values in `deploy/.env`:
   `tag:mcp-server`.
 - `MCP_HTTP_BEARER_TOKEN`: random token of at least 32 characters.
 - Tailscale API credentials: either OAuth client credentials or an API key.
+
+For browser clients, set `MCP_ALLOWED_ORIGINS` in `deploy/.env` to the exact client origins, separated by commas. Include the scheme and omit the trailing slash. The bearer token is still required.
 
 The default app posture remains read-only. Raise
 `TAILSCALE_ALLOWED_TOOL_RISK=write` or `admin` only for deployments that need

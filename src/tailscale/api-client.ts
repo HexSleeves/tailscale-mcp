@@ -1,26 +1,20 @@
 import type { AppConfig } from "../config/env.js";
 import type { AppLogger } from "../observability/logger.js";
-import { withHttpTimeout } from "./http-timeout.js";
-import { OAuthTokenProvider } from "./oauth-token-provider.js";
+import { type ApiResult, createApiRequest } from "./api-request.js";
+
+export type { ApiResult } from "./api-request.js";
 
 // The audit log endpoint returns the whole window unpaginated.
 const AUDIT_LOG_MAX_BYTES = 16 * 1024 * 1024;
 
-export interface ApiResult<T> {
-  success: boolean;
-  data?: T;
-  error?: string;
-  statusCode?: number;
-}
-
 export class TailscaleApiClient {
-  private readonly oauth: OAuthTokenProvider;
+  private readonly request: ReturnType<typeof createApiRequest>;
 
   constructor(
     private readonly config: AppConfig,
-    private readonly logger: AppLogger,
+    logger: AppLogger,
   ) {
-    this.oauth = new OAuthTokenProvider(config, logger);
+    this.request = createApiRequest(config, logger);
   }
 
   async listDevices(
@@ -208,118 +202,4 @@ export class TailscaleApiClient {
   private get tailnet(): string {
     return encodeURIComponent(this.config.TAILSCALE_TAILNET);
   }
-
-  private async authHeader(): Promise<string> {
-    if (this.oauth.isConfigured()) {
-      return `Bearer ${await this.oauth.getAccessToken()}`;
-    }
-
-    if (this.config.TAILSCALE_API_KEY) {
-      return `Bearer ${this.config.TAILSCALE_API_KEY}`;
-    }
-
-    throw new Error("No Tailscale API credentials configured");
-  }
-
-  private async request<T>(
-    path: string,
-    options: {
-      method?: string;
-      json?: unknown;
-      body?: BodyInit;
-      accept?: string;
-      contentType?: string;
-      maxBytes?: number;
-    } = {},
-  ): Promise<ApiResult<T>> {
-    try {
-      const headers = new Headers({
-        Authorization: await this.authHeader(),
-        Accept: options.accept ?? "application/json",
-      });
-
-      let body = options.body;
-      if (options.json !== undefined) {
-        headers.set("Content-Type", "application/json");
-        body = JSON.stringify(options.json);
-      } else if (options.contentType) {
-        headers.set("Content-Type", options.contentType);
-      }
-
-      const { response, data } = await withHttpTimeout(
-        "Tailscale API request",
-        this.config.TAILSCALE_HTTP_TIMEOUT_MS,
-        async (signal) => {
-          const response = await fetch(
-            `${this.config.TAILSCALE_API_BASE_URL}/api/v2${path}`,
-            {
-              method: options.method ?? "GET",
-              signal,
-              headers,
-              body,
-            },
-          );
-
-          const contentType = response.headers.get("content-type") ?? "";
-          const text = options.maxBytes
-            ? await readCapped(response, options.maxBytes)
-            : await response.text();
-          const data =
-            contentType.includes("application/json") ||
-            contentType.includes("+json")
-              ? JSON.parse(text)
-              : text;
-
-          return { response, data };
-        },
-      );
-
-      if (!response.ok) {
-        const error =
-          data && typeof data === "object" && "message" in data
-            ? String(data.message)
-            : data && typeof data === "object" && "error" in data
-              ? String(data.error)
-              : `HTTP ${response.status}`;
-
-        return { success: false, error, statusCode: response.status };
-      }
-
-      return {
-        success: true,
-        data: data as T,
-        statusCode: response.status,
-      };
-    } catch (error) {
-      this.logger.error("Tailscale API request failed", error);
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : String(error),
-        statusCode: 0,
-      };
-    }
-  }
-}
-
-async function readCapped(response: Response, maxBytes: number) {
-  const tooLarge = () =>
-    new Error(`Tailscale API response exceeded ${maxBytes} bytes`);
-  if (Number(response.headers.get("content-length")) > maxBytes) {
-    await response.body?.cancel();
-    throw tooLarge();
-  }
-  const reader = response.body?.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  while (reader) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > maxBytes) {
-      await reader.cancel();
-      throw tooLarge();
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString("utf8");
 }

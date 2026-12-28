@@ -81,7 +81,22 @@ test("validate_policy fails on HTTP 200 test failures and explicit negative verd
       ["", true],
       [{ data: [{ warnings: ["unused tag"] }] }, true],
       [{ message: "warnings", data: [{ warnings: ["unused tag"] }] }, true],
+      [{ message: "warnings", data: [{}] }, false],
+      [{ message: "warnings", data: [{ warnings: true }] }, false],
+      [
+        {
+          message: "warnings",
+          data: [{ warnings: ["unused"], errors: ["denied"] }],
+        },
+        false,
+      ],
+      [
+        { valid: false, message: "warnings", data: [{ warnings: ["unused"] }] },
+        false,
+      ],
       [{ message: "test(s) failed" }, false],
+      [{ message: "test(s) failed", data: [{}] }, false],
+      [{ message: "test(s) failed", data: [{ warnings: ["unused"] }] }, false],
       [
         {
           message: "test(s) failed",

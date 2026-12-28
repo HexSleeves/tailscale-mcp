@@ -1,0 +1,25 @@
+{
+  "resources": [
+    {
+      "uri": "tailscale://tailnet/summary",
+      "name": "tailnet-summary",
+      "title": "Tailnet Summary",
+      "description": "Current tailnet health, DNS, and device summary.",
+      "mimeType": "application/json"
+    },
+    {
+      "uri": "tailscale://devices",
+      "name": "devices",
+      "title": "Devices",
+      "description": "All devices visible in the configured tailnet.",
+      "mimeType": "application/json"
+    },
+    {
+      "uri": "tailscale://acl/current",
+      "name": "acl-current",
+      "title": "Current ACL",
+      "description": "Current tailnet ACL policy.",
+      "mimeType": "application/hujson"
+    }
+  ]
+}

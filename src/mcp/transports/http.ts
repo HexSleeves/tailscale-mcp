@@ -20,12 +20,11 @@ export function createHttpApp({
   const app = express();
 
   app.disable("x-powered-by");
-  app.use(createRateLimitMiddleware());
-  app.use("/mcp", createHttpAuthMiddleware(config));
-
   app.get("/health", (_req, res) => {
     res.json({ status: "ok" });
   });
+  app.use(createRateLimitMiddleware());
+  app.use("/mcp", createHttpAuthMiddleware(config));
 
   const onerror = (error: Error) =>
     logger.error("HTTP MCP handler error", error);

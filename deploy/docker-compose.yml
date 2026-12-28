@@ -31,8 +31,6 @@ services:
   app:
     build:
       context: ..
-      dockerfile: deploy/Dockerfile
-    image: ghcr.io/hexsleeves/tailscale-mcp-server:1.0.0
     network_mode: service:ts-mcp
     depends_on:
       ts-mcp:
@@ -42,6 +40,7 @@ services:
       MCP_HTTP_BIND_HOST: 127.0.0.1
       MCP_HTTP_PORT: ${MCP_HTTP_PORT:-3000}
       MCP_HTTP_BEARER_TOKEN: ${MCP_HTTP_BEARER_TOKEN:?MCP_HTTP_BEARER_TOKEN is required}
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
       MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-tailscale-mcp,localhost,127.0.0.1}
       TAILSCALE_TAILNET: ${TAILSCALE_TAILNET:--}
       TAILSCALE_OAUTH_CLIENT_ID: ${TAILSCALE_OAUTH_CLIENT_ID:-}
@@ -49,7 +48,11 @@ services:
       TAILSCALE_API_KEY: ${TAILSCALE_API_KEY:-}
       TAILSCALE_ALLOWED_TOOL_RISK: ${TAILSCALE_ALLOWED_TOOL_RISK:-read}
       LOG_LEVEL: ${LOG_LEVEL:-info}
-      NODE_ENV: production
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/tailscale-mcp-server", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
     read_only: true
     security_opt:

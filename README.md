@@ -25,6 +25,23 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for ope
 
 ---
 
+## Native Rust server
+
+Rust is the primary implementation. The v2 release workflow packages Linux x86-64 and macOS Apple silicon binaries as `.tar.gz` archives and Windows x86-64 as a `.zip`. When available, download the archive and `SHA256SUMS` from the [same release](https://github.com/HexSleeves/tailscale-mcp/releases), verify the checksum and extract the executable. On Windows, use `tailscale-mcp-server.exe`.
+
+To build from source, use Rust 1.100 and Cargo from the repository root. Configure credentials before starting the server. The binary runs without Node.js or Bun.
+
+```sh
+cargo build --release --locked
+./target/release/tailscale-mcp-server --stdio
+```
+
+Set the OAuth client ID and secret or `TAILSCALE_API_KEY` in the process environment or a local `.env` file. In a desktop MCP client, use the absolute executable path as the command and pass credentials through the client's environment. For HTTP set `MCP_HTTP_BEARER_TOKEN` to a separate token of at least 32 characters and run the binary with `--http --host 127.0.0.1 --port 3000`. Browser requests require an exact origin in `MCP_ALLOWED_ORIGINS`.
+
+The Rust server reads its own settings from the process environment first, then from the local `.env`. Set `DOTENV_CONFIG_PATH` to require a specific file. In that mode, quote values containing spaces and fix malformed entries before startup. File values are literal, with no variable substitution. Set proxy and CLI environment variables in the parent process because the server keeps file settings private.
+
+Build the local image with `docker build -t tailscale-mcp:rust-local .`. It runs as a non-root user and uses stdio by default. The image has no Tailscale CLI. For host network status, local peers, ping and local network changes, run the native binary on a machine with the CLI installed. If the CLI fails, Rust reports a status error instead of returning tailnet settings as network status.
+
 ## Table of Contents
 
 - [Features](#features)
@@ -61,22 +78,26 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for ope
 
 ## Requirements
 
-One of:
+Choose a runtime.
 
-- **Node.js 20+** — run via `npx` or install globally (no extra runtime needed).
-- **Bun 1.3+** — used for development; also works as a production runtime.
-- **Docker** — use the pre-built image (no local runtime required).
+- **Rust binary** for native use, including CLI tools.
+- **Docker** for API tools. Build locally to use the Rust image before its first release.
+- **Node.js 20+** for the TypeScript compatibility package. Existing `npx -y @hexsleeves/tailscale-mcp-server` configurations continue to use TypeScript.
 
 Plus one auth method:
 
 - OAuth client credentials: `TAILSCALE_OAUTH_CLIENT_ID` + `TAILSCALE_OAUTH_CLIENT_SECRET` (preferred).
 - Legacy API key: `TAILSCALE_API_KEY`.
 
+For `manage_exit_nodes`, both `advertise` and `stop_advertising` require a `deviceId` and an explicit, nonempty `routes` array. Older clients that relied on implicit IPv4 and IPv6 defaults should send `"routes": ["0.0.0.0/0", "::/0"]` only when both default routes are intended.
+
 The local **Tailscale CLI** is optional. It is only required for CLI-backed tools: `list_local_peers`, `get_network_status`, `connect_network`, `disconnect_network`, `ping_peer`, `get_version`, and `manage_exit_nodes` (set/clear operations).
 
 ---
 
 ## Quick Start
+
+Replace `/absolute/path/to/tailscale-mcp-server` with the full path to your release binary. When moving from npm, remove the old `npx` arguments and keep your credential and risk settings.
 
 ### Claude Desktop
 
@@ -88,8 +109,8 @@ Edit `~/.claude/claude_desktop_config.json` (create if absent).
 {
   "mcpServers": {
     "tailscale": {
-      "command": "npx",
-      "args": ["-y", "@hexsleeves/tailscale-mcp-server"],
+      "command": "/absolute/path/to/tailscale-mcp-server",
+      "args": ["--stdio"],
       "env": {
         "TAILSCALE_OAUTH_CLIENT_ID": "your-client-id",
         "TAILSCALE_OAUTH_CLIENT_SECRET": "your-client-secret",
@@ -106,8 +127,8 @@ Edit `~/.claude/claude_desktop_config.json` (create if absent).
 {
   "mcpServers": {
     "tailscale": {
-      "command": "npx",
-      "args": ["-y", "@hexsleeves/tailscale-mcp-server"],
+      "command": "/absolute/path/to/tailscale-mcp-server",
+      "args": ["--stdio"],
       "env": {
         "TAILSCALE_API_KEY": "tskey-api-...",
         "TAILSCALE_TAILNET": "-"
@@ -125,9 +146,9 @@ Add `TAILSCALE_ALLOWED_TOOL_RISK` to the `env` block:
 "TAILSCALE_ALLOWED_TOOL_RISK": "write"
 ```
 
-Set to `"admin"` to unlock destructive operations (delete, deauthorize, connect/disconnect, key mutation).
+Use `"write"` to authorize a device or expire its device key. Use `"admin"` to create or delete auth keys, deauthorize or delete a device, or connect or disconnect the host.
 
-#### Docker Hub
+#### Local Docker image
 
 ```json
 {
@@ -138,7 +159,7 @@ Set to `"admin"` to unlock destructive operations (delete, deauthorize, connect/
         "run", "--rm", "-i",
         "-e", "TAILSCALE_API_KEY=tskey-api-...",
         "-e", "TAILSCALE_TAILNET=your-tailnet",
-        "hexsleeves/tailscale-mcp-server:latest"
+        "tailscale-mcp:rust-local"
       ]
     }
   }
@@ -153,7 +174,7 @@ Set to `"admin"` to unlock destructive operations (delete, deauthorize, connect/
 claude mcp add tailscale \
   -e TAILSCALE_API_KEY=tskey-api-... \
   -e TAILSCALE_TAILNET=- \
-  -- npx -y @hexsleeves/tailscale-mcp-server
+  -- /absolute/path/to/tailscale-mcp-server --stdio
 ```
 
 With write access:
@@ -163,7 +184,7 @@ claude mcp add tailscale \
   -e TAILSCALE_API_KEY=tskey-api-... \
   -e TAILSCALE_TAILNET=- \
   -e TAILSCALE_ALLOWED_TOOL_RISK=write \
-  -- npx -y @hexsleeves/tailscale-mcp-server
+  -- /absolute/path/to/tailscale-mcp-server --stdio
 ```
 
 ---
@@ -176,8 +197,8 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 {
   "mcpServers": {
     "tailscale": {
-      "command": "npx",
-      "args": ["-y", "@hexsleeves/tailscale-mcp-server"],
+      "command": "/absolute/path/to/tailscale-mcp-server",
+      "args": ["--stdio"],
       "env": {
         "TAILSCALE_API_KEY": "tskey-api-...",
         "TAILSCALE_TAILNET": "-"
@@ -283,8 +304,8 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 ### Risk levels
 
 - `read` — list devices, inspect status, read resources, run diagnostics.
-- `write` — update ACLs, DNS, routes, policy files, webhooks, tags, and other mutating settings.
-- `admin` — destructive or host-affecting operations: delete, deauthorize, connect, disconnect, auth key mutation, file sharing changes, exit node control.
+- `write` allows device authorization and device-key expiry, plus updates to ACLs, DNS, routes, policy files, webhooks, tags and file sharing.
+- `admin` also allows device deletion and deauthorization, connecting or disconnecting the host, creating or deleting auth keys and controlling exit nodes.
 
 ---
 
@@ -313,7 +334,7 @@ export TAILSCALE_OAUTH_CLIENT_ID="your-client-id"
 export TAILSCALE_OAUTH_CLIENT_SECRET="your-client-secret"
 export TAILSCALE_TAILNET="-"
 
-npx -y @hexsleeves/tailscale-mcp-server --http --host 127.0.0.1 --port 3000
+./target/release/tailscale-mcp-server --http --host 127.0.0.1 --port 3000
 ```
 
 Expose privately with Tailscale Serve (recommended for tailnet deployments):
@@ -332,33 +353,14 @@ For full Docker sidecar deployment instructions, see [docs/docker.md](docs/docke
 
 ## Docker
 
-### Run with Docker Hub image
+Build the image locally and pass an exported API key through Docker for stdio.
 
 ```bash
-docker run --rm \
-  -e TAILSCALE_API_KEY="tskey-api-..." \
-  -e TAILSCALE_TAILNET="-" \
-  -p 127.0.0.1:3000:3000 \
-  hexsleeves/tailscale-mcp-server:latest
+docker build -t tailscale-mcp:rust-local .
+docker run --rm -i -e TAILSCALE_API_KEY tailscale-mcp:rust-local
 ```
 
-### Run with GHCR image
-
-```bash
-docker run --rm \
-  -e TAILSCALE_API_KEY="tskey-api-..." \
-  -e TAILSCALE_TAILNET="-" \
-  -p 127.0.0.1:3000:3000 \
-  ghcr.io/hexsleeves/tailscale-mcp-server:latest
-```
-
-### Build locally
-
-```bash
-docker build -t tailscale-mcp-server .
-```
-
-For sidecar deployment with Tailscale Serve, see [docs/docker.md](docs/docker.md).
+For authenticated HTTP, set the API credentials and a separate `MCP_HTTP_BEARER_TOKEN`, then run `docker compose up --build -d`. The default endpoint is `http://127.0.0.1:3000/mcp`. If upgrading a direct Docker invocation that relied on automatic HTTP startup, explicitly select `--http`. See [Docker setup](docs/docker.md) for port mapping and private Tailscale Serve.
 
 ---
 
@@ -381,27 +383,14 @@ Once the server is connected to your MCP client, try these:
 The [experimental Rattle port](rattle/README.md) builds a standalone Linux x86-64 server with the same 25 tools, resources, prompts and two MCP transports. Its guide covers the compiler, native dependencies, verification limits and loopback tests.
 
 ```bash
-# Install dependencies (Bun required for development)
-bun install
-
-# Type check
-bun run typecheck
-
-# Run tests
-bun test
-
-# Lint and format
-bun run check
-
-# Build
-bun run build
-
-# Full verification (typecheck + lint + test + build)
-bun run qa:full
-
-# Security audit
-bun audit
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --locked
+bun scripts/transport-check.ts
 ```
+
+The shared transport check uses Bun to exercise the Rust binary against a local fixture. For the npm compatibility package, run `bun install --frozen-lockfile`, `bun run qa:full` and `bun run build`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the full development workflow, commit conventions, and release process.
 

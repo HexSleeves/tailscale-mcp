@@ -37,6 +37,10 @@ test("read-only diagnostics use documented API routes and keep local peers separ
       switch (key) {
         case "GET /api/v2/tailnet/-/devices":
           return Response.json({ devices });
+        case "GET /api/v2/device/b":
+          return Response.json(devices[0]);
+        case "GET /api/v2/device/b/routes":
+          return Response.json({ enabledRoutes: null });
         case "GET /api/v2/device/a":
           return Response.json(devices[1]);
         case "GET /api/v2/device/a/routes":
@@ -102,6 +106,9 @@ test("read-only diagnostics use documented API routes and keep local peers separ
     });
     expect(await call("diagnose_device", { deviceId: "a" })).toMatchObject({
       pendingRoutes: ["10.0.0.0/8"],
+    });
+    expect(await call("diagnose_device", { deviceId: "b" })).toMatchObject({
+      pendingRoutes: [],
     });
     expect(await call("list_local_peers")).toMatchObject({
       source: "cli",

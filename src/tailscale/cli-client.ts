@@ -77,11 +77,11 @@ export class TailscaleCliClient {
       validateStringInput(options.loginServer, "loginServer");
       args.push("--login-server", options.loginServer);
     }
-    if (options.acceptRoutes) {
-      args.push("--accept-routes");
+    if (options.acceptRoutes !== undefined) {
+      args.push(`--accept-routes=${options.acceptRoutes}`);
     }
-    if (options.acceptDns) {
-      args.push("--accept-dns");
+    if (options.acceptDns !== undefined) {
+      args.push(`--accept-dns=${options.acceptDns}`);
     }
     if (options.hostname) {
       validateStringInput(options.hostname, "hostname");

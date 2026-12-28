@@ -4,11 +4,6 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: "Release tag to publish, for example v1.2.3"
-        required: true
-        type: string
 
 env:
   NODE_VERSION: "20"
@@ -21,24 +16,32 @@ permissions:
   packages: write
 
 concurrency:
-  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
+  native:
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/native.yml
   # ─── Validate, test, build ─────────────────────────────────────────────────
   validate:
     name: Validate & Build
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.pkg.outputs.version }}
-      tag: ${{ steps.tag.outputs.value }}
+      tag: ${{ github.ref_name }}
       prerelease_tag: ${{ steps.prerelease.outputs.tag }}
     steps:
+      - name: Require a version tag
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        run: |
+          echo "::error::Run the release workflow on a version tag (vX.Y.Z)."
+          exit 1
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
+          ref: ${{ github.sha }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -63,27 +66,17 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Read package version
+      - name: Read Rust version
         id: pkg
-        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
-
-      - name: Resolve release tag
-        id: tag
-        env:
-          INPUT_TAG: ${{ inputs.release_tag }}
-          REF_NAME: ${{ github.ref_name }}
-          EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
-            echo "value=${INPUT_TAG}" >> "$GITHUB_OUTPUT"
-          else
-            echo "value=${REF_NAME}" >> "$GITHUB_OUTPUT"
-          fi
+          version=$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['package']['version'])")
+          test "$version" = "$(node -p "require('./package.json').version")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Validate tag format and matches package.json
         env:
           PKG_VERSION: ${{ steps.pkg.outputs.version }}
-          RELEASE_TAG: ${{ steps.tag.outputs.value }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           if ! echo "${RELEASE_TAG}" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?$'; then
             echo "Tag '${RELEASE_TAG}' does not match expected format vX.Y.Z"
@@ -125,15 +118,10 @@ jobs:
       - name: Verify build artifacts
         run: test -f dist/index.js
 
-      - name: Build compiled binary
-        run: bun run build:binary
-
-      - name: Smoke check compiled binary
-        env:
-          TAILSCALE_API_KEY: tskey-api-FAKE
-          TAILSCALE_TAILNET: "-"
-          LOG_LEVEL: error
-        run: bash scripts/smoke-check-binary.sh ./dist/server 5
+      - name: Check both transports on the Rust server
+        run: |
+          cargo build --locked
+          timeout 45 bun scripts/transport-check.ts
 
       - name: Audit dependencies
         run: bun audit --audit-level=moderate
@@ -142,7 +130,7 @@ jobs:
   npm-publish:
     name: Publish to npm
     runs-on: ubuntu-latest
-    needs: validate
+    needs: [validate, native]
     permissions:
       contents: read # Required by actions/checkout.
       id-token: write # Required by npm trusted publishing with provenance.
@@ -150,7 +138,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
+          ref: ${{ github.sha }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -199,12 +187,12 @@ jobs:
   docker-publish:
     name: Publish Docker Image
     runs-on: ubuntu-latest
-    needs: validate
+    needs: [validate, native]
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
+          ref: ${{ github.sha }}
 
       - name: Set up QEMU (multi-arch)
         uses: docker/setup-qemu-action@v4
@@ -289,13 +277,23 @@ jobs:
   github-release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
-    needs: [validate, npm-publish, docker-publish]
+    needs: [validate, native, npm-publish, docker-publish]
     steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rust-*
+          merge-multiple: true
+      - run: sha256sum tailscale-mcp-server-*.tar.gz tailscale-mcp-server-*.zip > SHA256SUMS
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.validate.outputs.tag }}
           name: Release ${{ needs.validate.outputs.tag }}
+          files: |
+            tailscale-mcp-server-*.tar.gz
+            tailscale-mcp-server-*.zip
+            SHA256SUMS
+          fail_on_unmatched_files: true
           generate_release_notes: true
           draft: false
           prerelease: ${{ needs.validate.outputs.prerelease_tag != '' }}
