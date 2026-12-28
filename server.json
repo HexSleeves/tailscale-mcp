@@ -7,13 +7,13 @@
     "type": "git"
   },
   "version_detail": {
-    "version": "1.3.0"
+    "version": "1.3.4"
   },
   "packages": [
     {
       "registry_name": "npm",
       "name": "@hexsleeves/tailscale-mcp-server",
-      "version": "1.3.0",
+      "version": "1.3.4",
       "runtime_arguments": [],
       "environment_variables": [
         {
@@ -77,6 +77,11 @@
           "description": "Port for the HTTP server.",
           "required": false,
           "default": "3000"
+        },
+        {
+          "name": "MCP_ALLOWED_ORIGINS",
+          "description": "Comma-separated exact browser origins including scheme and non-default port.",
+          "required": false
         },
         {
           "name": "MCP_ALLOWED_HOSTS",

@@ -11,6 +11,7 @@ const EnvSchema = z
     MCP_HTTP_PORT: z.coerce.number().int().min(1).max(65535).default(3000),
     MCP_HTTP_BEARER_TOKEN: z.string().min(32).optional(),
     MCP_ALLOWED_HOSTS: z.string().optional(),
+    MCP_ALLOWED_ORIGINS: z.string().optional(),
     TAILSCALE_TAILNET: z.string().default("-"),
     TAILSCALE_API_BASE_URL: z
       .string()

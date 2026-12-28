@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import metadata from "../../package.json" with { type: "json" };
 import type { AppConfig } from "../config/env.js";
 import { registerPrompts } from "../mcp/prompts/index.js";
 import { registerResources } from "../mcp/resources/index.js";
@@ -23,8 +24,8 @@ export async function createMcpServer({
 
   const server = new McpServer(
     {
-      name: "tailscale-mcp-server",
-      version: "1.0.0",
+      name: metadata.name,
+      version: metadata.version,
     },
     {
       capabilities: {

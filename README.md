@@ -267,6 +267,7 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 | `MCP_HTTP_PORT` | `3000` | Port to bind in HTTP mode |
 | `MCP_HTTP_BEARER_TOKEN` | — | Required for HTTP mode (minimum 32 characters) |
 | `MCP_ALLOWED_HOSTS` | — | Comma-separated additional allowed HTTP Host header values |
+| `MCP_ALLOWED_ORIGINS` | — | Exact comma-separated browser origins, e.g. `https://mcp.example.ts.net`. Unset rejects all Origin headers. Native clients may omit Origin. |
 | `LOG_LEVEL` | `info` | Log verbosity: `debug`, `info`, `warn`, or `error` |
 | `MCP_SERVER_LOG_FILE` | — | Optional file path for log output |
 

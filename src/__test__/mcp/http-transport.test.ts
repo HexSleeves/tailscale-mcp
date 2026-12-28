@@ -14,6 +14,7 @@ beforeAll(async () => {
     config: makeConfig({
       MCP_HTTP_BEARER_TOKEN: "secret",
       MCP_ALLOWED_HOSTS: "custom.local,fd7a::1",
+      MCP_ALLOWED_ORIGINS: "https://mcp.example.ts.net,http://[::1]:3000",
     }),
     logger: silentLogger,
     tailscale: {} as TailscaleService,
@@ -32,7 +33,11 @@ function send(
   method: string,
   path: string,
   host: string,
-  { token, body }: { token?: string; body?: string } = {},
+  {
+    token,
+    body,
+    origin,
+  }: { origin?: string; token?: string; body?: string } = {},
 ): Promise<number> {
   return new Promise((resolve, reject) => {
     const req = request(
@@ -43,6 +48,7 @@ function send(
         method,
         headers: {
           host,
+          ...(origin === undefined ? {} : { origin }),
           ...(token ? { authorization: `Bearer ${token}` } : {}),
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
@@ -101,4 +107,27 @@ describe("HTTP transport Host check", () => {
       await send("POST", "/mcp", host, { token: "secret", body: oversized }),
     ).toBe(413);
   });
+});
+
+test("checks exact browser origins before parsing", async () => {
+  for (const origin of [
+    "null",
+    "https://other.ts.net",
+    "https://mcp.example.ts.net/",
+    "http://mcp.example.ts.net",
+    "https://mcp.example.ts.net:444",
+  ]) {
+    expect(
+      await send("POST", "/mcp", "localhost", {
+        origin,
+        token: "secret",
+        body: "{",
+      }),
+    ).toBe(403);
+  }
+  for (const origin of ["https://mcp.example.ts.net", "http://[::1]:3000"]) {
+    expect(
+      await send("GET", "/mcp", "localhost", { origin, token: "secret" }),
+    ).toBe(405);
+  }
 });

@@ -58,6 +58,16 @@ export function isAllowedHost(
 }
 
 export function createHttpAuthMiddleware(config: AppConfig) {
+  const origins = new Set(
+    config.MCP_ALLOWED_ORIGINS?.split(",")
+      .map((value) => value.trim())
+      .filter(
+        (value) =>
+          URL.canParse(value) &&
+          new URL(value).origin === value &&
+          /^https?:/.test(value),
+      ),
+  );
   const extraHosts = config.MCP_ALLOWED_HOSTS?.split(",")
     .map((host) => host.trim())
     .filter(Boolean);
@@ -68,6 +78,10 @@ export function createHttpAuthMiddleware(config: AppConfig) {
       return;
     }
 
+    if (req.headers.origin !== undefined && !origins.has(req.headers.origin)) {
+      res.status(403).json({ error: "Forbidden origin" });
+      return;
+    }
     if (
       !config.MCP_HTTP_BEARER_TOKEN ||
       !validateBearerToken(
