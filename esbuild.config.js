@@ -3,19 +3,10 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-// Read package.json to get dependencies
-let packageJson = {
-  dependencies: {},
-  peerDependencies: {},
-  optionalDependencies: {},
+const packageJson = JSON.parse(readFileSync(resolve("package.json"), "utf8"));
+const buildDefines = {
+  __SERVER_VERSION__: JSON.stringify(packageJson.version),
 };
-
-try {
-  const packageJsonPath = resolve(process.cwd(), "package.json");
-  packageJson = JSON.parse(readFileSync(packageJsonPath, "utf8"));
-} catch (error) {
-  console.warn("Warning: Could not read package.json dependencies:", error.message);
-}
 
 const baseConfig = {
   entryPoints: ["src/index.ts"],
@@ -59,6 +50,7 @@ export const devEsmConfig = {
   minify: false,
   sourcemap: true,
   define: {
+    ...buildDefines,
     "process.env.NODE_ENV": '"development"',
   },
 };
@@ -68,6 +60,7 @@ export const devCjsConfig = {
   minify: false,
   sourcemap: true,
   define: {
+    ...buildDefines,
     "process.env.NODE_ENV": '"development"',
   },
 };
@@ -78,6 +71,7 @@ export const prodEsmConfig = {
   minify: true,
   sourcemap: false,
   define: {
+    ...buildDefines,
     "process.env.NODE_ENV": '"production"',
   },
 };
@@ -87,6 +81,7 @@ export const prodCjsConfig = {
   minify: true,
   sourcemap: false,
   define: {
+    ...buildDefines,
     "process.env.NODE_ENV": '"production"',
   },
 };

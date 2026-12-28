@@ -6,6 +6,7 @@ import { advertiseToolSchemasAs2020_12 } from "../mcp/schemas/json-schema-dialec
 import { registerTools } from "../mcp/tools/index.js";
 import type { AppLogger } from "../observability/logger.js";
 import { TailscaleService } from "../tailscale/service.js";
+import { serverInfo } from "./server-info.js";
 
 export interface ServerFactoryContext {
   config: AppConfig;
@@ -21,19 +22,13 @@ export async function createMcpServer({
   const service =
     tailscale ?? (await TailscaleService.create({ config, logger }));
 
-  const server = new McpServer(
-    {
-      name: "tailscale-mcp-server",
-      version: "1.0.0",
+  const server = new McpServer(serverInfo, {
+    capabilities: {
+      resources: {},
+      prompts: {},
+      logging: {},
     },
-    {
-      capabilities: {
-        resources: {},
-        prompts: {},
-        logging: {},
-      },
-    },
-  );
+  });
 
   // The SDK advertises tool schemas as draft-07 with no way to change the
   // conversion target, and clients that compile `outputSchema` against a
