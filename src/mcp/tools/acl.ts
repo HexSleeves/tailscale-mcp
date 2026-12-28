@@ -2,41 +2,57 @@ import type { CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { jsonContent, toMcpError } from "../../observability/errors.js";
 import { requireRisk } from "../../security/scopes.js";
+import { operationInput } from "../schemas/operation-input.js";
 import { DataOutputSchema } from "../schemas/tool-results.js";
-import { required } from "./required.js";
 import type { ServerWithTools, ToolContext } from "./types.js";
 
 const ACLConfigSchema = z.record(z.string(), z.unknown());
 
-const ManageACLInputSchema = z.object({
-  operation: z.enum(["get", "update", "validate"]),
-  aclConfig: ACLConfigSchema.optional(),
-});
+const ManageACLInputSchema = operationInput(
+  z.object({
+    operation: z.enum(["get", "update", "validate"]),
+    aclConfig: ACLConfigSchema.optional(),
+  }),
+  { update: "aclConfig", validate: "aclConfig" },
+);
 
-const ManageDNSInputSchema = z.object({
-  operation: z.enum([
-    "get_nameservers",
-    "set_nameservers",
-    "get_preferences",
-    "set_preferences",
-    "get_searchpaths",
-    "set_searchpaths",
-  ]),
-  nameservers: z.array(z.string().trim().min(1)).optional(),
-  magicDNS: z.boolean().optional(),
-  searchPaths: z.array(z.string().trim().min(1)).optional(),
-});
+const ManageDNSInputSchema = operationInput(
+  z.object({
+    operation: z.enum([
+      "get_nameservers",
+      "set_nameservers",
+      "get_preferences",
+      "set_preferences",
+      "get_searchpaths",
+      "set_searchpaths",
+    ]),
+    nameservers: z.array(z.string().trim().min(1)).optional(),
+    magicDNS: z.boolean().optional(),
+    searchPaths: z.array(z.string().trim().min(1)).optional(),
+  }),
+  {
+    set_nameservers: "nameservers",
+    set_preferences: "magicDNS",
+    set_searchpaths: "searchPaths",
+  },
+);
 
-const ManageKeysInputSchema = z.object({
-  operation: z.enum(["list", "create", "delete"]),
-  keyId: z.string().trim().min(1).optional(),
-  keyConfig: z.record(z.string(), z.unknown()).optional(),
-});
+const ManageKeysInputSchema = operationInput(
+  z.object({
+    operation: z.enum(["list", "create", "delete"]),
+    keyId: z.string().trim().min(1).optional(),
+    keyConfig: z.record(z.string(), z.unknown()).optional(),
+  }),
+  { create: "keyConfig", delete: "keyId" },
+);
 
-const ManagePolicyInputSchema = z.object({
-  operation: z.enum(["get", "update"]),
-  policy: z.string().trim().min(1).optional(),
-});
+const ManagePolicyInputSchema = operationInput(
+  z.object({
+    operation: z.enum(["get", "update"]),
+    policy: z.string().trim().min(1).optional(),
+  }),
+  { update: "policy" },
+);
 
 export function registerAclTools(
   server: ServerWithTools,
@@ -62,18 +78,10 @@ export function registerAclTools(
             ? await context.tailscale.api.getACL()
             : input.operation === "validate"
               ? await context.tailscale.api.validateACL(
-                  JSON.stringify(
-                    required(input.aclConfig, "aclConfig"),
-                    null,
-                    2,
-                  ),
+                  JSON.stringify(input.aclConfig, null, 2),
                 )
               : await context.tailscale.api.updateACL(
-                  JSON.stringify(
-                    required(input.aclConfig, "aclConfig"),
-                    null,
-                    2,
-                  ),
+                  JSON.stringify(input.aclConfig, null, 2),
                 );
 
         if (!result.success) {
@@ -139,9 +147,7 @@ export function registerAclTools(
           input.operation === "list"
             ? await context.tailscale.api.listAuthKeys()
             : input.operation === "create"
-              ? await context.tailscale.api.createAuthKey(
-                  required(input.keyConfig, "keyConfig"),
-                )
+              ? await context.tailscale.api.createAuthKey(input.keyConfig)
               : input.keyId
                 ? await context.tailscale.api.deleteAuthKey(input.keyId)
                 : { success: false, error: "keyId is required" };
@@ -179,9 +185,7 @@ export function registerAclTools(
         const result =
           input.operation === "get"
             ? await context.tailscale.api.getACL()
-            : await context.tailscale.api.updateACL(
-                required(input.policy, "policy"),
-              );
+            : await context.tailscale.api.updateACL(input.policy);
         if (!result.success) {
           throw new Error(result.error ?? "Policy operation failed");
         }
@@ -206,20 +210,14 @@ async function runDnsOperation(
     case "get_nameservers":
       return context.tailscale.api.getDNSNameservers();
     case "set_nameservers":
-      return context.tailscale.api.setDNSNameservers(
-        required(input.nameservers, "nameservers"),
-      );
+      return context.tailscale.api.setDNSNameservers(input.nameservers);
     case "get_preferences":
       return context.tailscale.api.getDNSPreferences();
     case "set_preferences":
-      return context.tailscale.api.setDNSPreferences(
-        required(input.magicDNS, "magicDNS"),
-      );
+      return context.tailscale.api.setDNSPreferences(input.magicDNS);
     case "get_searchpaths":
       return context.tailscale.api.getDNSSearchPaths();
     case "set_searchpaths":
-      return context.tailscale.api.setDNSSearchPaths(
-        required(input.searchPaths, "searchPaths"),
-      );
+      return context.tailscale.api.setDNSSearchPaths(input.searchPaths);
   }
 }

@@ -44,6 +44,18 @@
           "default": "read"
         },
         {
+          "name": "TAILSCALE_HTTP_TIMEOUT_MS",
+          "description": "Timeout in milliseconds for each API or OAuth request, including the response body.",
+          "required": false,
+          "default": "30000"
+        },
+        {
+          "name": "TAILSCALE_CLI_TIMEOUT_MS",
+          "description": "Timeout in milliseconds for each Tailscale CLI command.",
+          "required": false,
+          "default": "30000"
+        },
+        {
           "name": "TAILSCALE_CLI_PATH",
           "description": "Path to the local Tailscale CLI binary. Required for CLI-backed tools (get_network_status, connect_network, disconnect_network, ping_peer, get_version).",
           "required": false,

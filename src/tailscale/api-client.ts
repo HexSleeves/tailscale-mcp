@@ -1,5 +1,6 @@
 import type { AppConfig } from "../config/env.js";
 import type { AppLogger } from "../observability/logger.js";
+import { withHttpTimeout } from "./http-timeout.js";
 import { OAuthTokenProvider } from "./oauth-token-provider.js";
 
 export interface ApiResult<T> {
@@ -174,21 +175,15 @@ export class TailscaleApiClient {
   }
 
   async deleteWebhook(webhookId: string): Promise<ApiResult<unknown>> {
-    return this.request(
-      `/tailnet/${this.tailnet}/webhooks/${encodeURIComponent(webhookId)}`,
-      {
-        method: "DELETE",
-      },
-    );
+    return this.request(`/webhooks/${encodeURIComponent(webhookId)}`, {
+      method: "DELETE",
+    });
   }
 
   async testWebhook(webhookId: string): Promise<ApiResult<unknown>> {
-    return this.request(
-      `/tailnet/${this.tailnet}/webhooks/${encodeURIComponent(webhookId)}/test`,
-      {
-        method: "POST",
-      },
-    );
+    return this.request(`/webhooks/${encodeURIComponent(webhookId)}/test`, {
+      method: "POST",
+    });
   }
 
   async setDeviceTags(
@@ -241,21 +236,30 @@ export class TailscaleApiClient {
         headers.set("Content-Type", options.contentType);
       }
 
-      const response = await fetch(
-        `${this.config.TAILSCALE_API_BASE_URL}/api/v2${path}`,
-        {
-          method: options.method ?? "GET",
-          headers,
-          body,
+      const { response, data } = await withHttpTimeout(
+        "Tailscale API request",
+        this.config.TAILSCALE_HTTP_TIMEOUT_MS,
+        async (signal) => {
+          const response = await fetch(
+            `${this.config.TAILSCALE_API_BASE_URL}/api/v2${path}`,
+            {
+              method: options.method ?? "GET",
+              signal,
+              headers,
+              body,
+            },
+          );
+
+          const contentType = response.headers.get("content-type") ?? "";
+          const data =
+            contentType.includes("application/json") ||
+            contentType.includes("+json")
+              ? await response.json()
+              : await response.text();
+
+          return { response, data };
         },
       );
-
-      const contentType = response.headers.get("content-type") ?? "";
-      const data =
-        contentType.includes("application/json") ||
-        contentType.includes("+json")
-          ? await response.json()
-          : await response.text();
 
       if (!response.ok) {
         const error =
