@@ -76,8 +76,11 @@ impl Client {
         let observed = requests.clone();
         let app = Router::new().fallback(move |req: Request| fixture(req, observed.clone()));
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tailscale-mcp-server"))
-            .env_clear()
+        let mut server = Command::new(env!("CARGO_BIN_EXE_tailscale-mcp-server"));
+        server.env_clear();
+        #[cfg(windows)]
+        server.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
+        let mut child = server
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests"))
             .env("TAILSCALE_API_BASE_URL", url)
             .env("TAILSCALE_OAUTH_CLIENT_ID", "fixture")
