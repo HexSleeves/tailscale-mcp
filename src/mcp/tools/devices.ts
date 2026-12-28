@@ -14,13 +14,13 @@ const ListDevicesInputSchema = z.object({
 });
 
 const DeviceActionInputSchema = z.object({
-  deviceId: z.string().min(1),
+  deviceId: z.string().trim().min(1),
   action: z.enum(["authorize", "deauthorize", "delete", "expire-key"]),
 });
 
 const ManageRoutesInputSchema = z.object({
-  deviceId: z.string().min(1),
-  routes: z.array(z.string().min(1)).min(1),
+  deviceId: z.string().trim().min(1),
+  routes: z.array(z.string().trim().min(1)).min(1),
   action: z.enum(["enable", "disable"]),
 });
 

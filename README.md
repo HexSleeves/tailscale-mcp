@@ -228,7 +228,6 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 | `manage_dns` | Read (`read`) or update (`write`) Tailscale DNS settings | `read` / `write` |
 | `manage_keys` | List auth keys (`read`); create or delete (`admin`) | `read` / `admin` |
 | `manage_policy_file` | Read (`read`) or update (`write`) the tailnet policy file | `read` / `write` |
-| `manage_network_lock` | Network lock status (`read`) and mutation operations (`admin`) | `read` / `admin` |
 
 ---
 

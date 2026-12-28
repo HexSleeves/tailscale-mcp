@@ -2,10 +2,8 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { jsonContent, toMcpError } from "../../observability/errors.js";
 import { requireRisk } from "../../security/scopes.js";
-import {
-  DataOutputSchema,
-  MessageOutputSchema,
-} from "../schemas/tool-results.js";
+import { DataOutputSchema } from "../schemas/tool-results.js";
+import { required } from "./required.js";
 import type { ServerWithTools, ToolContext } from "./types.js";
 
 const ACLConfigSchema = z.record(z.string(), z.unknown());
@@ -24,20 +22,20 @@ const ManageDNSInputSchema = z.object({
     "get_searchpaths",
     "set_searchpaths",
   ]),
-  nameservers: z.array(z.string()).optional(),
+  nameservers: z.array(z.string().trim().min(1)).optional(),
   magicDNS: z.boolean().optional(),
-  searchPaths: z.array(z.string()).optional(),
+  searchPaths: z.array(z.string().trim().min(1)).optional(),
 });
 
 const ManageKeysInputSchema = z.object({
   operation: z.enum(["list", "create", "delete"]),
-  keyId: z.string().optional(),
+  keyId: z.string().trim().min(1).optional(),
   keyConfig: z.record(z.string(), z.unknown()).optional(),
 });
 
 const ManagePolicyInputSchema = z.object({
-  operation: z.enum(["get", "update", "test_access"]),
-  policy: z.string().optional(),
+  operation: z.enum(["get", "update"]),
+  policy: z.string().trim().min(1).optional(),
 });
 
 export function registerAclTools(
@@ -64,10 +62,18 @@ export function registerAclTools(
             ? await context.tailscale.api.getACL()
             : input.operation === "validate"
               ? await context.tailscale.api.validateACL(
-                  JSON.stringify(input.aclConfig ?? {}, null, 2),
+                  JSON.stringify(
+                    required(input.aclConfig, "aclConfig"),
+                    null,
+                    2,
+                  ),
                 )
               : await context.tailscale.api.updateACL(
-                  JSON.stringify(input.aclConfig ?? {}, null, 2),
+                  JSON.stringify(
+                    required(input.aclConfig, "aclConfig"),
+                    null,
+                    2,
+                  ),
                 );
 
         if (!result.success) {
@@ -103,6 +109,8 @@ export function registerAclTools(
           throw new Error(result.error ?? "DNS operation failed");
         }
 
+        if (isRead && result.data == null)
+          throw new Error("DNS response missing");
         const data = result.data ?? { message: "DNS settings updated" };
         return { structuredContent: { data }, content: jsonContent({ data }) };
       } catch (error) {
@@ -131,7 +139,9 @@ export function registerAclTools(
           input.operation === "list"
             ? await context.tailscale.api.listAuthKeys()
             : input.operation === "create"
-              ? await context.tailscale.api.createAuthKey(input.keyConfig ?? {})
+              ? await context.tailscale.api.createAuthKey(
+                  required(input.keyConfig, "keyConfig"),
+                )
               : input.keyId
                 ? await context.tailscale.api.deleteAuthKey(input.keyId)
                 : { success: false, error: "keyId is required" };
@@ -166,17 +176,12 @@ export function registerAclTools(
           input.operation === "get" ? "read" : "write",
         );
 
-        if (input.operation === "update" && !input.policy) {
-          throw new Error("policy is required for update");
-        }
-
         const result =
           input.operation === "get"
             ? await context.tailscale.api.getACL()
-            : input.operation === "update"
-              ? await context.tailscale.api.updateACL(input.policy ?? "")
-              : { success: false, error: "test_access is not implemented" };
-
+            : await context.tailscale.api.updateACL(
+                required(input.policy, "policy"),
+              );
         if (!result.success) {
           throw new Error(result.error ?? "Policy operation failed");
         }
@@ -186,41 +191,6 @@ export function registerAclTools(
             ? { message: "Policy updated" }
             : result.data;
         return { structuredContent: { data }, content: jsonContent({ data }) };
-      } catch (error) {
-        return toMcpError(error);
-      }
-    },
-  );
-
-  server.registerTool(
-    "manage_network_lock",
-    {
-      title: "Manage Network Lock",
-      description: "Network lock status and mutation operations.",
-      inputSchema: z.object({
-        operation: z.enum([
-          "status",
-          "enable",
-          "disable",
-          "add_key",
-          "remove_key",
-          "list_keys",
-        ]),
-      }),
-      outputSchema: MessageOutputSchema,
-    },
-    async (input): Promise<CallToolResult> => {
-      try {
-        requireRisk(
-          context.config,
-          input.operation === "status" ? "read" : "admin",
-        );
-        const message =
-          "Network lock management requires endpoint-specific implementation in this rebuild.";
-        return {
-          structuredContent: { message },
-          content: jsonContent({ message }),
-        };
       } catch (error) {
         return toMcpError(error);
       }
@@ -236,14 +206,20 @@ async function runDnsOperation(
     case "get_nameservers":
       return context.tailscale.api.getDNSNameservers();
     case "set_nameservers":
-      return context.tailscale.api.setDNSNameservers(input.nameservers ?? []);
+      return context.tailscale.api.setDNSNameservers(
+        required(input.nameservers, "nameservers"),
+      );
     case "get_preferences":
       return context.tailscale.api.getDNSPreferences();
     case "set_preferences":
-      return context.tailscale.api.setDNSPreferences(input.magicDNS ?? true);
+      return context.tailscale.api.setDNSPreferences(
+        required(input.magicDNS, "magicDNS"),
+      );
     case "get_searchpaths":
       return context.tailscale.api.getDNSSearchPaths();
     case "set_searchpaths":
-      return context.tailscale.api.setDNSSearchPaths(input.searchPaths ?? []);
+      return context.tailscale.api.setDNSSearchPaths(
+        required(input.searchPaths, "searchPaths"),
+      );
   }
 }

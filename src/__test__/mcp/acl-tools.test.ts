@@ -286,37 +286,3 @@ describe("manage_policy_file handler", () => {
     expect(result.isError).toBe(true);
   });
 });
-
-describe("manage_network_lock handler", () => {
-  test("success path — status returns message", async () => {
-    const { server } = buildServer("read");
-
-    const result = (await server.callTool("manage_network_lock", {
-      operation: "status",
-    })) as CallToolResult;
-
-    expect(result.isError).toBeUndefined();
-    const text = (result.content as Array<{ text: string }>)[0].text;
-    expect(text).toBeDefined();
-  });
-
-  test("admin-gated operation blocked at read risk", async () => {
-    const { server } = buildServer("read");
-
-    const result = (await server.callTool("manage_network_lock", {
-      operation: "enable",
-    })) as CallToolResult;
-
-    expect(result.isError).toBe(true);
-  });
-
-  test("admin-gated operation allowed at admin risk", async () => {
-    const { server } = buildServer("admin");
-
-    const result = (await server.callTool("manage_network_lock", {
-      operation: "enable",
-    })) as CallToolResult;
-
-    expect(result.isError).toBeUndefined();
-  });
-});

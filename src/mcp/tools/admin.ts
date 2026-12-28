@@ -7,6 +7,7 @@ import {
   MessageOutputSchema,
   TailnetOutputSchema,
 } from "../schemas/tool-results.js";
+import { required } from "./required.js";
 import type { ServerWithTools, ToolContext } from "./types.js";
 
 export function registerAdminTools(
@@ -61,6 +62,8 @@ export function registerAdminTools(
         if (!result.success) {
           throw new Error(result.error ?? "File sharing operation failed");
         }
+        if (input.operation === "get_status" && result.data == null)
+          throw new Error("File sharing response missing");
         const data = result.data ?? {
           message: `File sharing ${input.operation === "enable" ? "enabled" : "disabled"}`,
         };
@@ -84,8 +87,8 @@ export function registerAdminTools(
           "advertise",
           "stop_advertising",
         ]),
-        deviceId: z.string().optional(),
-        routes: z.array(z.string()).optional(),
+        deviceId: z.string().trim().min(1).optional(),
+        routes: z.array(z.string().trim().min(1)).min(1).optional(),
       }),
       outputSchema: DataOutputSchema,
     },
@@ -115,11 +118,11 @@ export function registerAdminTools(
             ? await context.tailscale.cli.setExitNode().then(readCliMessage)
             : input.operation === "set"
               ? await context.tailscale.cli
-                  .setExitNode(input.deviceId)
+                  .setExitNode(required(input.deviceId, "deviceId"))
                   .then(readCliMessage)
               : await context.tailscale.manageRoutes(
-                  input.deviceId ?? "",
-                  input.routes ?? ["0.0.0.0/0", "::/0"],
+                  required(input.deviceId, "deviceId"),
+                  required(input.routes, "routes"),
                   input.operation === "advertise",
                 );
 
@@ -140,7 +143,7 @@ export function registerAdminTools(
       description: "List, create, test, or delete Tailscale webhooks.",
       inputSchema: z.object({
         operation: z.enum(["list", "create", "delete", "test"]),
-        webhookId: z.string().optional(),
+        webhookId: z.string().trim().min(1).optional(),
         config: z.record(z.string(), z.unknown()).optional(),
       }),
       outputSchema: DataOutputSchema,
@@ -155,7 +158,9 @@ export function registerAdminTools(
           input.operation === "list"
             ? await context.tailscale.api.listWebhooks()
             : input.operation === "create"
-              ? await context.tailscale.api.createWebhook(input.config ?? {})
+              ? await context.tailscale.api.createWebhook(
+                  required(input.config, "config"),
+                )
               : input.operation === "test" && input.webhookId
                 ? await context.tailscale.api.testWebhook(input.webhookId)
                 : input.operation === "delete" && input.webhookId
@@ -179,8 +184,8 @@ export function registerAdminTools(
       description: "Read or update tags for a device.",
       inputSchema: z.object({
         operation: z.enum(["get_tags", "set_tags", "add_tags", "remove_tags"]),
-        deviceId: z.string(),
-        tags: z.array(z.string()).optional(),
+        deviceId: z.string().trim().min(1),
+        tags: z.array(z.string().trim().min(1)).optional(),
       }),
       outputSchema: DataOutputSchema,
     },
@@ -198,12 +203,13 @@ export function registerAdminTools(
           };
         }
 
+        const tags = required(input.tags, "tags");
         const nextTags =
           input.operation === "set_tags"
-            ? (input.tags ?? [])
+            ? tags
             : input.operation === "add_tags"
-              ? [...new Set([...device.tags, ...(input.tags ?? [])])]
-              : device.tags.filter((tag) => !(input.tags ?? []).includes(tag));
+              ? [...new Set([...device.tags, ...tags])]
+              : device.tags.filter((tag) => !tags.includes(tag));
 
         const result = await context.tailscale.api.setDeviceTags(
           input.deviceId,
