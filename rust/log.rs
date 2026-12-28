@@ -31,7 +31,7 @@ impl Log {
         if success && self.level != "debug" {
             return;
         }
-        let event = json!({"ts":chrono::Utc::now().to_rfc3339(),"level":if success{"debug"}else{"error"},"tool":name,"success":success});
+        let event = json!({"ts":jiff::Timestamp::now().to_string(),"level":if success{"debug"}else{"error"},"tool":name,"success":success});
         eprintln!("{event}");
         if let Some(mut file) = self.file.as_ref() {
             let _ = writeln!(file, "{event}");

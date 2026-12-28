@@ -275,6 +275,37 @@ async fn inventory_diagnostics_and_resources() {
     );
 }
 #[tokio::test]
+async fn audit_window_compares_instants_to_the_nanosecond() {
+    let mut c = Client::start("read").await;
+    let window = |end: &str| json!({"start":"2025-01-01T01:00:00.000000001+01:00", "end":end});
+    for end in [
+        "2025-01-01T00:00:00.000000002Z",
+        "2025-01-02T00:00:00.000000001Z",
+    ] {
+        assert_eq!(
+            c.tool("configuration_history", window(end)).await["total"],
+            1
+        );
+    }
+    for end in [
+        "2025-01-01T00:00:00.000000001Z",
+        "2025-01-02T00:00:00.000000002Z",
+        "2025-01-01T00:00:00.0000000021Z",
+    ] {
+        c.denied("configuration_history", window(end)).await;
+    }
+    assert_eq!(
+        c.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with("GET "))
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
 async fn rejected_writes_never_reach_tailscale() {
     let mut c = Client::start("read").await;
     c.denied(

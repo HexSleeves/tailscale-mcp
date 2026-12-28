@@ -1,5 +1,5 @@
 use super::*;
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 pub fn routes<'a>(v: &'a V, key: &str) -> Result<&'a [V]> {
     ensure!(v.is_object(), "Invalid device routes response");
@@ -263,10 +263,9 @@ impl Backend {
             "configuration_history" => {
                 let start = a["start"].as_str().context("Missing start")?;
                 let end = a["end"].as_str().context("Missing end")?;
-                let duration =
-                    DateTime::parse_from_rfc3339(end)? - DateTime::parse_from_rfc3339(start)?;
+                let duration = end.parse::<Timestamp>()? - start.parse::<Timestamp>()?;
                 ensure!(
-                    duration > Duration::zero() && duration <= Duration::days(1),
+                    duration > SignedDuration::ZERO && duration <= SignedDuration::from_hours(24),
                     "Expected a positive interval up to one day"
                 );
                 let query = reqwest::Url::parse_with_params(
@@ -305,8 +304,9 @@ impl Backend {
                 json!({"events":events,"total":logs.len()})
             }
             "device_key_expiry" => {
-                let now = Utc::now();
-                let cutoff = now + Duration::days(a["days"].as_i64().unwrap_or(30));
+                let now = Timestamp::now();
+                let cutoff =
+                    now + SignedDuration::from_hours(24 * a["days"].as_i64().unwrap_or(30));
                 let (mut disabled, mut unknown, mut keys) = (0, 0, vec![]);
                 for d in self.devices(true).await? {
                     if d["keyExpiryDisabled"] == true {
@@ -315,7 +315,7 @@ impl Backend {
                     }
                     let Some(t) = d["expires"]
                         .as_str()
-                        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                        .and_then(|s| s.parse::<Timestamp>().ok())
                     else {
                         unknown += 1;
                         continue;
