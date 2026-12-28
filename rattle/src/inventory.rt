@@ -130,7 +130,7 @@ impl Server {
         let Json::Array(items) = result.take("devices") else {
             return Err("Invalid device inventory");
         };
-        // A malformed record must fail the read even if it falls outside the requested page.
+        // Missing device identifiers invalidate the read even outside the requested page.
         for raw in &items {
             id(raw)?;
         }

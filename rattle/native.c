@@ -20,7 +20,7 @@ enum { FAILED = -1, TIMED_OUT = -2, OVERSIZE = -3, UNAVAILABLE = -4 };
 enum { OUTPUT_LIMIT = 16 * 1024 * 1024 };
 
 // Each Rattle worker copies its own response into a precisely sized vector.
-// No allocator-owned pointer crosses the language boundary.
+// Each side frees only the memory it allocates.
 static _Thread_local struct {
     unsigned char *data;
     size_t size;

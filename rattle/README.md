@@ -56,13 +56,13 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_me
 
 Settings come from the process environment. The server never loads dotenv files.
 
-- Set `TAILSCALE_API_KEY` or both `TAILSCALE_OAUTH_CLIENT_ID` and `TAILSCALE_OAUTH_CLIENT_SECRET`. OAuth takes precedence. Workers share a token and refresh it 60 seconds before expiry.
+- Set `TAILSCALE_API_KEY` or both `TAILSCALE_OAUTH_CLIENT_ID` and `TAILSCALE_OAUTH_CLIENT_SECRET`. OAuth takes precedence. Workers share a token and refresh it on the first request with 60 seconds or less remaining. An HTTP 401 invalidates the rejected token without replaying the request.
 - `TAILSCALE_TAILNET` defaults to `-`. `TAILSCALE_API_BASE_URL` defaults to `https://api.tailscale.com`. Use an origin without a path. Cleartext HTTP is allowed only on loopback. API requests disable redirects and proxy use.
 - `TAILSCALE_ALLOWED_TOOL_RISK` defaults to `read`. Higher levels are `write` and `admin`. Mutations run one at a time across the process, including their initial reads.
 - When paging `list_devices`, keep using the same server. Rattle sorts IDs by UTF-8 bytes, so mixed-case IDs can fall on different pages from the TypeScript server's locale-based order.
-- `add_tags` and `remove_tags` require an explicit current tag list from the API. Missing or null tags leave the device unchanged. An empty array is a known empty list.
+- `add_tags` and `remove_tags` require a matching device identifier and an explicit current tag list. If `tags` is absent or null, the server checks `Tags`. If neither supplies a list, the merge stops before writing. An empty array is a known empty list.
 - `TAILSCALE_CLI_PATH` defaults to `tailscale`. CLI tools run the executable directly. `connect_network` sends its auth key through standard input. `TAILSCALE_HTTP_TIMEOUT_MS` and `TAILSCALE_CLI_TIMEOUT_MS` each default to 30000. Each API response and the combined output from each CLI invocation are capped at 16 MiB.
 - Select `--stdio` (default) or `--http` with `--host` and `--port`, or use `MCP_TRANSPORT`, `MCP_HTTP_BIND_HOST` and `MCP_HTTP_PORT`. HTTP defaults to `127.0.0.1:3000`. `--healthcheck` probes the configured port on IPv4 loopback.
 - HTTP requires a separate `MCP_HTTP_BEARER_TOKEN` of at least 32 visible ASCII characters. Loopback hosts and names ending in `.ts.net` are allowed. Add hostnames with `MCP_ALLOWED_HOSTS` and exact browser origins with `MCP_ALLOWED_ORIGINS`, both comma-separated.
 
-HTTP serves `GET /health` anonymously and accepts authenticated JSON at `POST /mcp`. It uses eight workers, one request per connection and a limit of 120 MCP requests per peer IP per 60 seconds. It requires a content length and rejects chunked requests. The header limit is 32 KiB and the frame read deadline is 10 seconds. Both transports limit messages to 1 MiB. Stdio processes requests serially. Cancellation cannot interrupt an active call.
+HTTP serves `GET /health` anonymously and accepts authenticated JSON at `POST /mcp`. It uses eight workers, one request per connection and a limit of 120 MCP requests per peer IP per 60 seconds. It requires a content length and rejects chunked requests. The header limit is 32 KiB and the frame read deadline is 10 seconds. Both transports limit incoming requests to 1 MiB. Stdio processes requests serially. Cancellation cannot interrupt an active call.
