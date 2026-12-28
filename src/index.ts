@@ -1,5 +1,4 @@
 import "dotenv/config";
-import { createMcpServer } from "./app/create-server.js";
 import { loadConfig, parseCliOverrides } from "./config/env.js";
 import { startHttpTransport } from "./mcp/transports/http.js";
 import { startStdioTransport } from "./mcp/transports/stdio.js";
@@ -15,8 +14,7 @@ async function main(): Promise<void> {
       return;
     }
 
-    const server = await createMcpServer({ config, logger });
-    await startStdioTransport({ server, logger });
+    startStdioTransport({ config, logger });
   } catch (error) {
     logger.error("Fatal startup error", error);
     await logger.close();

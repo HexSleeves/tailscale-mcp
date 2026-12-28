@@ -8,6 +8,8 @@ export const DeviceSummarySchema = z.object({
   online: z.boolean().optional(),
   authorized: z.boolean().optional(),
   lastSeen: z.string().optional(),
+  expires: z.string().optional(),
+  keyExpiryDisabled: z.boolean().optional(),
   addresses: z.array(z.string()).default([]),
   advertisedRoutes: z.array(z.string()).default([]),
   enabledRoutes: z.array(z.string()).default([]),
@@ -16,7 +18,21 @@ export const DeviceSummarySchema = z.object({
 
 export type DeviceSummary = z.infer<typeof DeviceSummarySchema>;
 
+export const inventoryStatus = { source: "rest", complete: true } as const;
 export const TailnetSummarySchema = z.object({
+  source: z.literal("rest"),
+  complete: z.boolean(),
+  unavailable: z.array(
+    z.enum([
+      "settings",
+      "name",
+      "organization",
+      "dns",
+      "magicDNS",
+      "fileSharing",
+      "networkLockEnabled",
+    ]),
+  ),
   name: z.string().optional(),
   organization: z.string().optional(),
   dns: z.unknown().optional(),
@@ -64,9 +80,16 @@ export function normalizeDevice(input: unknown): DeviceSummary {
         ? record.online
         : typeof record.Online === "boolean"
           ? record.Online
-          : undefined,
+          : typeof record.connectedToControl === "boolean"
+            ? record.connectedToControl
+            : undefined,
     authorized:
       typeof record.authorized === "boolean" ? record.authorized : undefined,
+    expires: typeof record.expires === "string" ? record.expires : undefined,
+    keyExpiryDisabled:
+      typeof record.keyExpiryDisabled === "boolean"
+        ? record.keyExpiryDisabled
+        : undefined,
     lastSeen:
       typeof record.lastSeen === "string"
         ? record.lastSeen
@@ -76,7 +99,7 @@ export function normalizeDevice(input: unknown): DeviceSummary {
     addresses: readStringArray(record.addresses ?? record.TailscaleIPs),
     advertisedRoutes: readStringArray(record.advertisedRoutes),
     enabledRoutes: readStringArray(record.enabledRoutes),
-    tags: readStringArray(record.tags),
+    tags: readStringArray(record.tags ?? record.Tags),
   };
 }
 

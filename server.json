@@ -91,6 +91,11 @@
           "default": "3000"
         },
         {
+          "name": "MCP_ALLOWED_ORIGINS",
+          "description": "Comma-separated exact browser origins including scheme and non-default port.",
+          "required": false
+        },
+        {
           "name": "MCP_ALLOWED_HOSTS",
           "description": "Comma-separated list of additional Host header values allowed in HTTP mode.",
           "required": false

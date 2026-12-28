@@ -35,7 +35,6 @@ test("CLI timeouts reach status and version callers without fallback", async () 
       }),
       logger: silentLogger,
     });
-    service.api.getTailnetInfo = async () => ({ success: true, data: {} });
     const { client, close } = await connectClient(service);
     try {
       for (const [name, command] of [

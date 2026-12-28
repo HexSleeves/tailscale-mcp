@@ -14,6 +14,7 @@ beforeAll(async () => {
     config: makeConfig({
       MCP_HTTP_BEARER_TOKEN: "secret",
       MCP_ALLOWED_HOSTS: "custom.local,fd7a::1",
+      MCP_ALLOWED_ORIGINS: "https://mcp.example.ts.net,http://[::1]:3000",
     }),
     logger: silentLogger,
     tailscale: {} as TailscaleService,
@@ -32,8 +33,21 @@ function send(
   method: string,
   path: string,
   host: string,
-  { token, body }: { token?: string; body?: string } = {},
+  options: { origin?: string; token?: string; body?: string } = {},
 ): Promise<number> {
+  return sendWithHeaders(method, path, host, options).then((r) => r.status);
+}
+
+function sendWithHeaders(
+  method: string,
+  path: string,
+  host: string,
+  {
+    token,
+    body,
+    origin,
+  }: { origin?: string; token?: string; body?: string } = {},
+): Promise<{ status: number; headers: Record<string, unknown> }> {
   return new Promise((resolve, reject) => {
     const req = request(
       {
@@ -43,13 +57,14 @@ function send(
         method,
         headers: {
           host,
+          ...(origin === undefined ? {} : { origin }),
           ...(token ? { authorization: `Bearer ${token}` } : {}),
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
       },
       (res) => {
         res.resume();
-        resolve(res.statusCode ?? 0);
+        resolve({ status: res.statusCode ?? 0, headers: res.headers });
       },
     );
     req.on("error", reject);
@@ -101,4 +116,64 @@ describe("HTTP transport Host check", () => {
       await send("POST", "/mcp", host, { token: "secret", body: oversized }),
     ).toBe(413);
   });
+});
+
+test("checks exact browser origins before parsing", async () => {
+  for (const origin of [
+    "null",
+    "https://other.ts.net",
+    "https://mcp.example.ts.net/",
+    "http://mcp.example.ts.net",
+    "https://mcp.example.ts.net:444",
+  ]) {
+    expect(
+      await send("POST", "/mcp", "localhost", {
+        origin,
+        token: "secret",
+        body: "{",
+      }),
+    ).toBe(403);
+  }
+  for (const origin of ["https://mcp.example.ts.net", "http://[::1]:3000"]) {
+    expect(
+      await send("GET", "/mcp", "localhost", { origin, token: "secret" }),
+    ).toBe(405);
+  }
+});
+
+test("answers CORS preflights for allowed origins without a token", async () => {
+  const origin = "https://mcp.example.ts.net";
+  const preflight = await sendWithHeaders("OPTIONS", "/mcp", "localhost", {
+    origin,
+  });
+  expect(preflight.status).toBe(204);
+  expect(preflight.headers["access-control-allow-origin"]).toBe(origin);
+  const allowed = String(preflight.headers["access-control-allow-headers"])
+    .split(",")
+    .map((h) => h.trim().toLowerCase());
+  for (const header of [
+    "authorization",
+    "content-type",
+    "accept",
+    "mcp-protocol-version",
+    "mcp-method",
+    "mcp-name",
+  ])
+    expect(allowed).toContain(header);
+  expect(
+    await send("OPTIONS", "/mcp", "localhost", {
+      origin: "https://other.ts.net",
+    }),
+  ).toBe(403);
+  const unauthenticated = await sendWithHeaders("POST", "/mcp", "localhost", {
+    origin,
+    body: "{}",
+  });
+  expect(unauthenticated.status).toBe(401);
+  const authed = await sendWithHeaders("GET", "/mcp", "localhost", {
+    origin,
+    token: "secret",
+  });
+  expect(authed.status).toBe(405);
+  expect(authed.headers["access-control-allow-origin"]).toBe(origin);
 });

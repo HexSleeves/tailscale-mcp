@@ -1,4 +1,4 @@
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types";
+import type { CallToolResult } from "@modelcontextprotocol/server";
 import { isAxiosError } from "axios";
 import ipaddr from "ipaddr.js";
 import { CLIError, TailscaleError } from "./types.js";

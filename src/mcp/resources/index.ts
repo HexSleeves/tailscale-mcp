@@ -1,5 +1,6 @@
-import { ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { ResourceTemplate } from "@modelcontextprotocol/server";
 import { jsonContent } from "../../observability/errors.js";
+import { inventoryStatus } from "../schemas/tailscale.js";
 import type { ServerWithTools, ToolContext } from "../tools/types.js";
 
 export function registerResources(
@@ -43,7 +44,7 @@ export function registerResources(
           {
             uri: uri.href,
             mimeType: "application/json",
-            text: jsonContent({ devices })[0].text,
+            text: jsonContent({ ...inventoryStatus, devices })[0].text,
           },
         ],
       };

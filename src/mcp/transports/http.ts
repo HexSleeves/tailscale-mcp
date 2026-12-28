@@ -1,4 +1,5 @@
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+import { createMcpHandler } from "@modelcontextprotocol/server";
 import express from "express";
 import { createMcpServer } from "../../app/create-server.js";
 import type { AppConfig } from "../../config/env.js";
@@ -26,28 +27,17 @@ export function createHttpApp({
     res.json({ status: "ok" });
   });
 
+  const onerror = (error: Error) =>
+    logger.error("HTTP MCP handler error", error);
+  const handle = toNodeHandler(
+    createMcpHandler(() => createMcpServer({ config, logger, tailscale }), {
+      legacy: "stateless",
+      onerror,
+    }),
+    { onerror },
+  );
   app.post("/mcp", express.json({ limit: "1mb" }), async (req, res) => {
-    const server = await createMcpServer({ config, logger, tailscale });
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: undefined,
-    });
-
-    try {
-      await server.connect(transport);
-      await transport.handleRequest(req, res, req.body);
-    } catch (error) {
-      logger.error("HTTP MCP request failed", error);
-      if (!res.headersSent) {
-        res.status(500).json({
-          jsonrpc: "2.0",
-          error: { code: -32603, message: "Internal server error" },
-          id: null,
-        });
-      }
-    } finally {
-      await transport.close();
-      await server.close();
-    }
+    await handle(req, res, req.body);
   });
 
   app.get("/mcp", (_req, res) => {

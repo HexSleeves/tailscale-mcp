@@ -49,7 +49,7 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for ope
 - **Device management** — list, authorize, deauthorize, delete, expire keys, manage routes.
 - **Network operations** — connect/disconnect host, ping peers, get CLI status and version.
 - **Administration** — tailnet info, file sharing, exit nodes, webhooks, device tags, server version.
-- **ACL and policy** — read/validate/update ACL, DNS settings, auth keys, policy file, network lock.
+- **ACL and policy** — read/validate/update ACL, DNS settings, auth keys, policy files.
 - **Read-only resources** — tailnet summary, device list, per-device detail, current ACL.
 - **Prompts** — guided connectivity diagnosis and ACL change review.
 - **Risk-gated tools** — `read`, `write`, and `admin` levels via `TAILSCALE_ALLOWED_TOOL_RISK`.
@@ -72,7 +72,7 @@ Plus one auth method:
 - OAuth client credentials: `TAILSCALE_OAUTH_CLIENT_ID` + `TAILSCALE_OAUTH_CLIENT_SECRET` (preferred).
 - Legacy API key: `TAILSCALE_API_KEY`.
 
-The local **Tailscale CLI** is optional. It is only required for CLI-backed tools: `get_network_status`, `connect_network`, `disconnect_network`, `ping_peer`, `get_version`, and `manage_exit_nodes` (set/clear operations).
+The local **Tailscale CLI** is optional. It is only required for CLI-backed tools: `list_local_peers`, `get_network_status`, `connect_network`, `disconnect_network`, `ping_peer`, `get_version`, and `manage_exit_nodes` (set/clear operations).
 
 ---
 
@@ -195,6 +195,13 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 
 | Tool | Description | Min risk |
 |------|-------------|----------|
+| `tailnet_health` | Count online, offline, unknown and unauthorized devices | `read` |
+| `diagnose_device` | Check a device ID and compare advertised and enabled routes | `read` |
+| `list_local_peers` | Inspect the local CLI peer view separately | `read` |
+| `device_key_expiry` | List expired and upcoming device keys | `read` |
+| `configuration_history` | Show configuration changes within an inclusive time window | `read` |
+| `validate_policy` | Submit HuJSON for validation without saving it | `read` |
+| `preview_device_tags` | Compare proposed and current device tags locally | `read` |
 | `list_devices` | List all devices in the configured tailnet | `read` |
 | `device_action` | Authorize or expire a device key (`write`); deauthorize or delete (`admin`) | `write` / `admin` |
 | `manage_routes` | Enable or disable advertised routes for a device | `write` |
@@ -228,7 +235,6 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 | `manage_dns` | Read (`read`) or update (`write`) Tailscale DNS settings | `read` / `write` |
 | `manage_keys` | List auth keys (`read`); create or delete (`admin`) | `read` / `admin` |
 | `manage_policy_file` | Read (`read`) or update (`write`) the tailnet policy file | `read` / `write` |
-| `manage_network_lock` | Network lock status (`read`) and mutation operations (`admin`) | `read` / `admin` |
 
 ---
 
@@ -270,6 +276,7 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 | `MCP_HTTP_PORT` | `3000` | Port to bind in HTTP mode |
 | `MCP_HTTP_BEARER_TOKEN` | — | Required for HTTP mode (minimum 32 characters) |
 | `MCP_ALLOWED_HOSTS` | — | Comma-separated additional allowed HTTP Host header values |
+| `MCP_ALLOWED_ORIGINS` | — | Exact comma-separated browser origins, e.g. `https://mcp.example.ts.net`. Unset rejects all Origin headers. Native clients may omit Origin. |
 | `LOG_LEVEL` | `info` | Log verbosity: `debug`, `info`, `warn`, or `error` |
 | `MCP_SERVER_LOG_FILE` | — | Optional file path for log output |
 
@@ -280,6 +287,20 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 - `admin` — destructive or host-affecting operations: delete, deauthorize, connect, disconnect, auth key mutation, file sharing changes, exit node control.
 
 ---
+
+## Read-only investigations
+
+Both stdio and HTTP support 2025 initialization and 2026-07-28 per-request negotiation. The latter accepts direct calls or `server/discover`. Use a private, single-operator endpoint. The HTTP bearer authenticates access to the server's shared upstream identity.
+
+- Call `list_devices` with `{"query":"web","os":"linux","tag":"tag:prod","online":false,"offset":0,"limit":50}`. Filters combine. Search covers IDs, device names, hostnames, addresses and tags. Optional paging sorts by ID and accepts limits of 1–500. Follow `nextOffset` until null. Each page fetches fresh REST inventory, so changes between calls can shift results. Omit paging to retain the full array. `total` counts matches and `complete` means the response contains all matches.
+- Inventory requires `devices:core:read`. REST failures surface as errors. An empty REST list remains empty. `list_local_peers` requires local CLI access and always reports `source: "cli"` and `complete: false`. Summary tools and resources mark unavailable settings in `unavailable` when `feature_settings:read` is missing or the settings request fails.
+- Use `tailnet_health` for reported status counts. Unknown status is counted separately. `diagnose_device` takes `{"deviceId":"node-id"}` and also requires `devices:routes:read`. Pending routes may be intentional. Neither tool probes connectivity. `device_key_expiry` accepts `{"days":30}` (default 30, range 0–365), includes already expired device keys and counts disabled or unknown expirations separately.
+- `preview_device_tags` accepts `{"deviceId":"node-id","tags":["tag:web"]}`. It shows additions and removals without checking tag ownership. `validate_policy` accepts `{"policy":"{\"acls\":[] }"}` and sends the proposal to the validation endpoint. Grant `policy_file:read` with `devices:core:read` and `devices:posture_attributes:read`. Existing `manage_acl` validation retains its write gate.
+- `configuration_history` requires `logs:configuration:read`. Try `{"start":"2026-01-01T00:00:00Z","end":"2026-01-01T01:00:00Z","limit":50}` with a recent interval. The server permits up to 24 hours and returns the last 1–500 events (default 50) with actor and target metadata. It omits raw before/after values. Treat device names and identities as sensitive.
+
+Mutations require explicit payloads. Only `clear` clears the local exit node. Advertising or withdrawing routes requires both `deviceId` and a nonempty `routes` array. Explicit false and empty replacement lists are preserved.
+
+See [Tailscale credential scopes](https://tailscale.com/docs/reference/trust-credentials) and [configuration audit logging](https://tailscale.com/docs/features/logging/audit-logging).
 
 ## HTTP Transport
 

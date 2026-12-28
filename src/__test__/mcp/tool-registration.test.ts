@@ -1,5 +1,5 @@
 /**
- * Tool registration tests — verifies that all 15 expected tool names are
+ * Tool registration tests — verifies that all expected tool names are
  * registered when registerTools() is called.
  *
  * Importers: none — new test file
@@ -54,10 +54,16 @@ const ACL_TOOL_NAMES = [
   "manage_dns",
   "manage_keys",
   "manage_policy_file",
-  "manage_network_lock",
 ];
 
 const ALL_TOOL_NAMES = [
+  "tailnet_health",
+  "diagnose_device",
+  "list_local_peers",
+  "validate_policy",
+  "preview_device_tags",
+  "configuration_history",
+  "device_key_expiry",
   ...DEVICE_TOOL_NAMES,
   ...NETWORK_TOOL_NAMES,
   ...ADMIN_TOOL_NAMES,
@@ -89,7 +95,7 @@ describe("Tool registration", () => {
     expect(server.toolNames).toEqual(ACL_TOOL_NAMES);
   });
 
-  test("registerTools registers all 15 tools", () => {
+  test("registerTools registers all tools", () => {
     const server = new CapturingServer();
     registerTools(server as never, makeContext());
     expect(server.toolNames).toHaveLength(ALL_TOOL_NAMES.length);

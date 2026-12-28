@@ -7,7 +7,7 @@
  * User instruction: "Execute all"
  */
 import { describe, expect, test } from "bun:test";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult } from "@modelcontextprotocol/server";
 import { registerAdminTools } from "../../mcp/tools/admin.js";
 import {
   CapturingServer,

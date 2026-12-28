@@ -1,11 +1,13 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createMcpServer } from "../../app/create-server.js";
 import { makeConfig, makeFakeService, silentLogger } from "./helpers.js";
 
-export async function connectClient(tailscale = makeFakeService()) {
+export async function connectClient(
+  tailscale = makeFakeService(),
+  risk: "read" | "admin" = "admin",
+) {
   const server = await createMcpServer({
-    config: makeConfig({ TAILSCALE_ALLOWED_TOOL_RISK: "admin" }),
+    config: makeConfig({ TAILSCALE_ALLOWED_TOOL_RISK: risk }),
     logger: silentLogger,
     tailscale,
   });

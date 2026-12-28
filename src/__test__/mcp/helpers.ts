@@ -6,11 +6,13 @@
  * Data files: none
  * User instruction: "Execute all"
  */
+import type { ZodType } from "zod";
 import type { AppConfig } from "../../config/env.js";
 import type {
   DeviceSummary,
   TailnetSummary,
 } from "../../mcp/schemas/tailscale.js";
+import { toMcpError } from "../../observability/errors.js";
 import type { AppLogger } from "../../observability/logger.js";
 import type { TailscaleService } from "../../tailscale/service.js";
 
@@ -62,6 +64,9 @@ export const sampleDevice: DeviceSummary = {
 };
 
 export const sampleSummary: TailnetSummary = {
+  source: "rest",
+  complete: true,
+  unavailable: [],
   name: "my-tailnet",
   organization: "example",
   devices: [sampleDevice],
@@ -134,10 +139,6 @@ export function makeFakeService(): TailscaleService {
       success: true,
       data: undefined,
     }),
-    getTailnetInfo: async () => ({
-      success: true,
-      data: { name: "my-tailnet" },
-    }),
     listDevices: async (_opts?: unknown) => ({ success: true, data: [] }),
     getDevice: async (_id: string) => ({ success: true, data: sampleDevice }),
     setDeviceAuthorized: async (_id: string, _auth: boolean) => ({
@@ -206,11 +207,14 @@ export class CapturingServer {
 
   registerTool(
     name: string,
-    _def: unknown,
+    definition: { inputSchema: ZodType },
     handler: (input: unknown) => Promise<unknown>,
   ): void {
     this.toolNames.push(name);
-    this.toolHandlers.set(name, handler);
+    this.toolHandlers.set(name, async (input) => {
+      const parsed = definition.inputSchema.safeParse(input);
+      return parsed.success ? handler(parsed.data) : toMcpError(parsed.error);
+    });
   }
 
   registerResource(

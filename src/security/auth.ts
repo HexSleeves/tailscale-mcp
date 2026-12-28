@@ -58,6 +58,16 @@ export function isAllowedHost(
 }
 
 export function createHttpAuthMiddleware(config: AppConfig) {
+  const origins = new Set(
+    config.MCP_ALLOWED_ORIGINS?.split(",")
+      .map((value) => value.trim())
+      .filter(
+        (value) =>
+          URL.canParse(value) &&
+          new URL(value).origin === value &&
+          /^https?:/.test(value),
+      ),
+  );
   const extraHosts = config.MCP_ALLOWED_HOSTS?.split(",")
     .map((host) => host.trim())
     .filter(Boolean);
@@ -68,6 +78,25 @@ export function createHttpAuthMiddleware(config: AppConfig) {
       return;
     }
 
+    if (req.headers.origin !== undefined && !origins.has(req.headers.origin)) {
+      res.status(403).json({ error: "Forbidden origin" });
+      return;
+    }
+    if (req.headers.origin !== undefined) {
+      res.vary("Origin");
+      res.setHeader("Access-Control-Allow-Origin", req.headers.origin);
+    }
+    // Browsers send preflights without credentials.
+    if (req.method === "OPTIONS") {
+      res.setHeader("Access-Control-Allow-Methods", "POST");
+      res.setHeader(
+        "Access-Control-Allow-Headers",
+        "Authorization, Content-Type, Accept, Mcp-Protocol-Version, Mcp-Method, Mcp-Name, Mcp-Session-Id, Last-Event-ID",
+      );
+      res.setHeader("Access-Control-Max-Age", "600");
+      res.status(204).end();
+      return;
+    }
     if (
       !config.MCP_HTTP_BEARER_TOKEN ||
       !validateBearerToken(

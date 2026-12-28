@@ -7,7 +7,7 @@
  * User instruction: "Execute all"
  */
 import { describe, expect, test } from "bun:test";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { DevicesOutputSchema } from "../../mcp/schemas/tool-results.js";
 import { registerDeviceTools } from "../../mcp/tools/devices.js";

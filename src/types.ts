@@ -300,7 +300,7 @@ export const WebhookRequestSchema = z.object({
 
 // Policy File Types
 export const PolicyFileRequestSchema = z.object({
-  operation: z.enum(["get", "update", "test_access"]),
+  operation: z.enum(["get", "update"]),
   policy: z.string().optional(),
   testRequest: z
     .object({

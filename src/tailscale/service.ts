@@ -110,18 +110,8 @@ export class TailscaleService {
       return cliResult.data;
     }
 
-    if (cliResult.limitExceeded) {
-      throw new Error(cliResult.error);
-    }
-
-    const apiResult = await this.api.getTailnetInfo();
-    if (!apiResult.success) {
-      throw new Error(
-        cliResult.error ?? apiResult.error ?? "Failed to get status",
-      );
-    }
-
-    return apiResult.data;
+    // Local status describes this machine; no REST endpoint can stand in for it.
+    throw new Error(cliResult.error ?? "Failed to get status");
   }
 
   async connect(options: Parameters<TailscaleCliClient["connect"]>[0]) {
@@ -161,21 +151,22 @@ export class TailscaleService {
 
   async getTailnetSummary(): Promise<TailnetSummary> {
     const [tailnet, devices] = await Promise.all([
-      this.api.getTailnetInfo(),
+      this.api.getTailnetSettings(),
       this.listDevices(),
     ]);
-    const record =
-      tailnet.success && tailnet.data && typeof tailnet.data === "object"
-        ? (tailnet.data as Record<string, unknown>)
-        : {};
-
-    return {
+    const fetched =
+      tailnet.success &&
+      !!tailnet.data &&
+      typeof tailnet.data === "object" &&
+      !Array.isArray(tailnet.data);
+    const record = fetched ? (tailnet.data as Record<string, unknown>) : {};
+    const fields = {
       name: typeof record.name === "string" ? record.name : undefined,
       organization:
         typeof record.organization === "string"
           ? record.organization
           : undefined,
-      dns: record.dns,
+      dns: record.dns ?? undefined,
       magicDNS:
         typeof record.magicDNSEnabled === "boolean"
           ? record.magicDNSEnabled
@@ -188,10 +179,29 @@ export class TailscaleService {
         typeof record.networkLockEnabled === "boolean"
           ? record.networkLockEnabled
           : undefined,
+    };
+    const unavailable: TailnetSummary["unavailable"] = fetched
+      ? summaryFields.filter((field) => fields[field] === undefined)
+      : ["settings"];
+
+    return {
+      source: "rest",
+      complete: unavailable.length === 0,
+      unavailable,
+      ...fields,
       devices,
     };
   }
 }
+
+const summaryFields = [
+  "name",
+  "organization",
+  "dns",
+  "magicDNS",
+  "fileSharing",
+  "networkLockEnabled",
+] as const;
 
 function readStringArray(value: unknown, key: string): string[] {
   const record =

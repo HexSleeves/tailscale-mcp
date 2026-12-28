@@ -1,4 +1,4 @@
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { serverInfo } from "../../app/server-info.js";
 import { jsonContent, toMcpError } from "../../observability/errors.js";
@@ -9,6 +9,7 @@ import {
   MessageOutputSchema,
   TailnetOutputSchema,
 } from "../schemas/tool-results.js";
+
 import type { ServerWithTools, ToolContext } from "./types.js";
 
 export function registerAdminTools(
@@ -63,6 +64,8 @@ export function registerAdminTools(
         if (!result.success) {
           throw new Error(result.error ?? "File sharing operation failed");
         }
+        if (input.operation === "get_status" && result.data == null)
+          throw new Error("File sharing response missing");
         const data = result.data ?? {
           message: `File sharing ${input.operation === "enable" ? "enabled" : "disabled"}`,
         };
@@ -88,12 +91,12 @@ export function registerAdminTools(
             "stop_advertising",
           ]),
           deviceId: z.string().trim().min(1).optional(),
-          routes: z.array(z.string()).optional(),
+          routes: z.array(z.string().trim().min(1)).min(1).optional(),
         }),
         {
           set: "deviceId",
-          advertise: "deviceId",
-          stop_advertising: "deviceId",
+          advertise: ["deviceId", "routes"],
+          stop_advertising: ["deviceId", "routes"],
         },
       ),
       outputSchema: DataOutputSchema,
@@ -106,7 +109,9 @@ export function registerAdminTools(
         );
 
         if (input.operation === "list") {
-          const devices = await context.tailscale.listDevices();
+          const devices = await context.tailscale.listDevices({
+            includeRoutes: true,
+          });
           const data = devices.filter((device) => {
             return (
               device.advertisedRoutes.includes("0.0.0.0/0") ||
@@ -128,7 +133,7 @@ export function registerAdminTools(
                   .then(readCliMessage)
               : await context.tailscale.manageRoutes(
                   input.deviceId,
-                  input.routes ?? ["0.0.0.0/0", "::/0"],
+                  input.routes,
                   input.operation === "advertise",
                 );
 
@@ -150,10 +155,10 @@ export function registerAdminTools(
       inputSchema: operationInput(
         z.object({
           operation: z.enum(["list", "create", "delete", "test"]),
-          webhookId: z.string().optional(),
+          webhookId: z.string().trim().min(1).optional(),
           config: z.record(z.string(), z.unknown()).optional(),
         }),
-        { create: "config" },
+        { create: "config", test: "webhookId", delete: "webhookId" },
       ),
       outputSchema: DataOutputSchema,
     },
@@ -198,7 +203,7 @@ export function registerAdminTools(
             "remove_tags",
           ]),
           deviceId: z.string().trim().min(1),
-          tags: z.array(z.string()).optional(),
+          tags: z.array(z.string().trim().min(1)).optional(),
         }),
         { set_tags: "tags", add_tags: "tags", remove_tags: "tags" },
       ),
