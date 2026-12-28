@@ -290,12 +290,26 @@ async fn main() -> Result<()> {
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--healthcheck" => {
+                let port = port.parse::<u16>()?;
+                reqwest::Client::builder()
+                    .no_proxy()
+                    .timeout(std::time::Duration::from_secs(3))
+                    .build()?
+                    .get(format!("http://127.0.0.1:{port}/health"))
+                    .send()
+                    .await?
+                    .error_for_status()?;
+                return Ok(());
+            }
             "--stdio" => mode = "stdio".into(),
             "--http" => mode = "http".into(),
             "--host" => host = args.next().context("--host requires a value")?,
             "--port" => port = args.next().context("--port requires a value")?,
             "--help" | "-h" => {
-                eprintln!("tailscale-mcp-server [--stdio | --http --host 127.0.0.1 --port 3000]");
+                eprintln!(
+                    "tailscale-mcp-server [--stdio | --healthcheck | --http --host 127.0.0.1 --port 3000]"
+                );
                 return Ok(());
             }
             _ => bail!("Unknown command line option"),

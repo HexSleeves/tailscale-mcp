@@ -19,8 +19,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  rust:
+    name: Rust server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Check release versions
+        run: python3 -c "import json,tomllib; assert tomllib.load(open('Cargo.toml','rb'))['package']['version'] == json.load(open('package.json'))['version']"
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked
+      - run: timeout 45 bun scripts/transport-check.ts
+        env:
+          MCP_TEST_BINARY: target/debug/tailscale-mcp-server
+
   ci:
-    name: Test, Build, Typecheck, Lint, Audit
+    name: npm compatibility
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -83,23 +101,7 @@ jobs:
           LOG_LEVEL: error
         run: bash scripts/smoke-check-binary.sh ./dist/server 5
       - name: Verify both MCP transports and protocol versions
-        run: timeout 30 bun scripts/transport-check.ts
+        run: MCP_TEST_BINARY=dist/server timeout 30 bun scripts/transport-check.ts
 
       - name: Audit dependencies
         run: bun audit --audit-level=moderate
-
-  rust:
-    name: Rust server
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
-      - run: cargo build --locked
-      - run: timeout 45 bun scripts/transport-check.ts
-        env:
-          MCP_TEST_BINARY: target/debug/tailscale-mcp-server

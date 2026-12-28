@@ -29,7 +29,11 @@ async function check(mode: "stdio" | "http", version: string) {
   const url = new URL("/mcp", probe.url);
   await probe.stop(true);
   const child = Bun.spawn(
-    [resolve(process.env.MCP_TEST_BINARY ?? "dist/server")],
+    [
+      resolve(
+        process.env.MCP_TEST_BINARY ?? "target/debug/tailscale-mcp-server",
+      ),
+    ],
     {
       cwd: "/tmp",
       env: {

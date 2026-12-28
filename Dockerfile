@@ -1,26 +1,10 @@
-FROM oven/bun:1.4.4-alpine AS deps
+FROM rust:1.100-bookworm AS builder
 WORKDIR /app
-COPY package.json bun.lock ./
-RUN bun install --frozen-lockfile
+COPY Cargo.toml Cargo.lock ./
+COPY rust ./rust
+RUN cargo build --release --locked -j 4
 
-FROM deps AS build
-COPY . .
-RUN bun run qa && bun run build
-
-FROM oven/bun:1.4.4-alpine AS production
-WORKDIR /app
-ENV NODE_ENV=production
-ENV MCP_TRANSPORT=http
-ENV MCP_HTTP_BIND_HOST=127.0.0.1
-ENV MCP_HTTP_PORT=3000
-
-COPY --from=build /app/dist ./dist
-COPY --from=deps /app/node_modules ./node_modules
-COPY package.json README.md LICENSE ./
-
-USER bun
+FROM gcr.io/distroless/cc-debian12:nonroot
+COPY --from=builder /app/target/release/tailscale-mcp-server /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/tailscale-mcp-server"]
 EXPOSE 3000
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-  CMD bun -e "fetch('http://127.0.0.1:3000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
-
-CMD ["bun", "dist/index.js", "--http", "--host", "127.0.0.1", "--port", "3000"]

@@ -6,7 +6,7 @@ network namespace, then exposes it privately with Tailscale Serve.
 ## Files
 
 - `docker-compose.yml`: Tailscale sidecar plus MCP app container.
-- `Dockerfile`: optional distroless image that runs a Bun-compiled binary.
+- The [root Dockerfile](../Dockerfile) builds the non-root Rust image.
 - `tailscale/render-serve-config.sh`: renders private Serve config for HTTPS on
   port `443`.
 - `acl/policy.hujson`: minimal ACL example for `tag:mcp-server`.

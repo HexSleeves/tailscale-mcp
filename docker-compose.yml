@@ -1,25 +1,27 @@
-version: "3.8"
-
 services:
   tailscale-mcp:
     build: .
-    restart: unless-stopped
-    container_name: tailscale-mcp-server
-    networks:
-      - mcp-network
-    volumes:
-      - ./logs:/app/logs
+    ports:
+      - "127.0.0.1:${MCP_HTTP_PORT:-3000}:3000"
     environment:
-      - TAILSCALE_API_KEY=${TAILSCALE_API_KEY}
-      - TAILSCALE_TAILNET=${TAILSCALE_TAILNET}
-      - MCP_SERVER_LOG_FILE=/app/logs/server.log
-      - NODE_ENV=production
+      MCP_TRANSPORT: http
+      MCP_HTTP_BIND_HOST: 0.0.0.0
+      MCP_HTTP_PORT: "3000"
+      MCP_HTTP_BEARER_TOKEN: ${MCP_HTTP_BEARER_TOKEN:?MCP_HTTP_BEARER_TOKEN is required}
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-tailscale-mcp,localhost,127.0.0.1}
+      TAILSCALE_TAILNET: ${TAILSCALE_TAILNET:--}
+      TAILSCALE_OAUTH_CLIENT_ID: ${TAILSCALE_OAUTH_CLIENT_ID:-}
+      TAILSCALE_OAUTH_CLIENT_SECRET: ${TAILSCALE_OAUTH_CLIENT_SECRET:-}
+      TAILSCALE_API_KEY: ${TAILSCALE_API_KEY:-}
+      TAILSCALE_ALLOWED_TOOL_RISK: ${TAILSCALE_ALLOWED_TOOL_RISK:-read}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
     healthcheck:
-      test: ["CMD", "node", "-e", "process.exit(0)"]
+      test: ["CMD", "/usr/local/bin/tailscale-mcp-server", "--healthcheck"]
       interval: 30s
-      timeout: 10s
+      timeout: 5s
       retries: 3
-
-networks:
-  mcp-network:
-    driver: bridge
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
