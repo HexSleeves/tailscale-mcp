@@ -1,5 +1,6 @@
 import type { AppConfig } from "../config/env.js";
 import type { AppLogger } from "../observability/logger.js";
+import { withHttpTimeout } from "./http-timeout.js";
 
 interface OAuthTokenResponse {
   access_token: string;
@@ -34,26 +35,35 @@ export class OAuthTokenProvider {
       throw new Error("OAuth credentials are not configured");
     }
 
-    const response = await fetch(
-      `${this.config.TAILSCALE_API_BASE_URL}/api/v2/oauth/token`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          client_id: clientId,
-          client_secret: clientSecret,
-        }),
+    const token = await withHttpTimeout(
+      "OAuth token request",
+      this.config.TAILSCALE_HTTP_TIMEOUT_MS,
+      async (signal) => {
+        const response = await fetch(
+          `${this.config.TAILSCALE_API_BASE_URL}/api/v2/oauth/token`,
+          {
+            signal,
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({
+              client_id: clientId,
+              client_secret: clientSecret,
+            }),
+          },
+        );
+
+        if (!response.ok) {
+          this.logger.error("OAuth token request failed", {
+            status: response.status,
+          });
+          throw new Error(
+            `OAuth token request failed: HTTP ${response.status}`,
+          );
+        }
+
+        return (await response.json()) as OAuthTokenResponse;
       },
     );
-
-    if (!response.ok) {
-      this.logger.error("OAuth token request failed", {
-        status: response.status,
-      });
-      throw new Error(`OAuth token request failed: HTTP ${response.status}`);
-    }
-
-    const token = (await response.json()) as OAuthTokenResponse;
     this.accessToken = token.access_token;
     this.expiresAt = Date.now() + token.expires_in * 1000;
     return token.access_token;

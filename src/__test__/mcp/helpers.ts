@@ -37,6 +37,8 @@ export function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     TAILSCALE_API_KEY: "tskey-test",
     TAILSCALE_OAUTH_CLIENT_ID: undefined,
     TAILSCALE_OAUTH_CLIENT_SECRET: undefined,
+    TAILSCALE_HTTP_TIMEOUT_MS: 30_000,
+    TAILSCALE_CLI_TIMEOUT_MS: 30_000,
     TAILSCALE_CLI_PATH: "tailscale",
     TAILSCALE_ALLOWED_TOOL_RISK: "read",
     LOG_LEVEL: "error",

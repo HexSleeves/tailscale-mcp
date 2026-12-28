@@ -7,17 +7,21 @@ import {
   validateTarget,
 } from "../utils.js";
 
+const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+
 export interface CliResult<T = string> {
   success: boolean;
   data?: T;
   error?: string;
   stderr?: string;
+  limitExceeded?: boolean;
 }
 
 export class TailscaleCliClient {
   constructor(
     private readonly cliPath: string,
     private readonly logger: AppLogger,
+    private readonly timeoutMs: number,
   ) {}
 
   async isAvailable(): Promise<boolean> {
@@ -122,52 +126,70 @@ export class TailscaleCliClient {
       redact([this.cliPath, ...args]),
     );
 
-    const { stdout, stderr, exitCode } = await new Promise<{
-      stdout: string;
-      stderr: string;
-      exitCode: number;
-    }>((resolve, reject) => {
+    return new Promise<CliResult>((resolve, reject) => {
       const proc = spawn(this.cliPath, args, {
         stdio: ["ignore", "pipe", "pipe"],
         shell: false,
       });
 
-      let out = "";
-      let err = "";
-      proc.stdout.on("data", (chunk: Buffer) => {
-        out += chunk.toString("utf8");
+      let stopped = false;
+      const stop = (error: string) => {
+        if (stopped) return;
+        stopped = true;
+        clearTimeout(timer);
+        resolve({ success: false, limitExceeded: true, error });
+        proc.kill("SIGKILL");
+        // A wrapper may leave descendants holding its pipes open.
+        proc.stdout.destroy();
+        proc.stderr.destroy();
+      };
+      const timer = setTimeout(() => {
+        stop(`tailscale ${args[0]} timed out after ${this.timeoutMs} ms`);
+      }, this.timeoutMs);
+
+      let bytes = 0;
+      const stdout: Buffer[] = [];
+      const stderr: Buffer[] = [];
+      function collect(output: Buffer[], chunk: Buffer) {
+        bytes += chunk.length;
+        if (bytes > MAX_OUTPUT_BYTES) {
+          stop(`tailscale ${args[0]} exceeded the 16 MiB output limit`);
+          return;
+        }
+        output.push(chunk);
+      }
+      proc.stdout.on("data", (chunk: Buffer) => collect(stdout, chunk));
+      proc.stderr.on("data", (chunk: Buffer) => collect(stderr, chunk));
+      proc.once("error", (error) => {
+        clearTimeout(timer);
+        reject(error);
       });
-      proc.stderr.on("data", (chunk: Buffer) => {
-        err += chunk.toString("utf8");
-      });
-      proc.on("error", reject);
-      proc.on("close", (code) => {
-        resolve({ stdout: out, stderr: err, exitCode: code ?? -1 });
+      proc.once("close", (code) => {
+        clearTimeout(timer);
+        if (stopped) return;
+        // CLI stderr may echo arguments (e.g. auth keys).
+        const safeStderr = redact(
+          Buffer.concat(stderr).toString("utf8").trim(),
+        );
+        if (code !== 0) {
+          resolve({
+            success: false,
+            error: safeStderr || `tailscale exited with code ${code ?? -1}`,
+            stderr: safeStderr,
+          });
+          return;
+        }
+
+        resolve({
+          success: true,
+          data: Buffer.concat(stdout).toString("utf8").trim(),
+          stderr: safeStderr || undefined,
+        });
       });
     }).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      return {
-        stdout: "",
-        stderr: `Failed to execute ${this.cliPath}: ${message}`,
-        exitCode: -1,
-      };
+      const stderr = redact(`Failed to execute ${this.cliPath}: ${message}`);
+      return { success: false, error: stderr, stderr };
     });
-
-    // CLI stderr may echo arguments (e.g. auth keys); redact before exposing
-    const safeStderr = redact(stderr.trim());
-
-    if (exitCode !== 0) {
-      return {
-        success: false,
-        error: safeStderr || `tailscale exited with code ${exitCode}`,
-        stderr: safeStderr,
-      };
-    }
-
-    return {
-      success: true,
-      data: stdout.trim(),
-      stderr: safeStderr || undefined,
-    };
   }
 }
