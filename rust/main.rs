@@ -14,6 +14,9 @@ use rmcp::{
 use serde_json::{Value as V, json};
 use std::{collections::HashMap, env, sync::Arc};
 
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 type Req = RequestContext<RoleServer>;
 type Rpc<T> = Result<T, ErrorData>;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -293,8 +296,28 @@ fn setting(key: &str, default: &str) -> String {
         .or_else(|| FILE_SETTINGS.get()?.get(key).cloned())
         .unwrap_or_else(|| default.to_owned())
 }
-#[tokio::main]
-async fn main() -> Result<()> {
+// Per-worker heaps can each retain a full inventory after a request.
+fn default_workers(available: usize, configured: bool) -> Option<usize> {
+    (!configured).then_some(available.min(2))
+}
+
+#[test]
+fn limit_default_workers_but_leave_explicit_configuration_to_tokio() {
+    assert_eq!(default_workers(1, false), Some(1));
+    assert_eq!(default_workers(16, false), Some(2));
+    assert_eq!(default_workers(16, true), None);
+}
+
+fn main() -> Result<()> {
+    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    let available = std::thread::available_parallelism().map_or(2, usize::from);
+    if let Some(n) = default_workers(available, env::var_os("TOKIO_WORKER_THREADS").is_some()) {
+        runtime.worker_threads(n);
+    }
+    runtime.enable_all().build()?.block_on(run())
+}
+
+async fn run() -> Result<()> {
     FILE_SETTINGS
         .set(load_settings()?)
         .map_err(|_| anyhow::anyhow!("Configuration already loaded"))?;
