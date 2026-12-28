@@ -104,9 +104,12 @@ impl Server {
     }
 
     pub fn tags(&self, args: &Json, preview: bool) -> Res<Json> {
-        let path = format!("device/{}", segment(args.string("deviceId"))?);
+        let id = args.string("deviceId");
+        let path = format!("device/{}", segment(id)?);
         let device = self.get(&path)?;
-        inventory::id(&device)?;
+        if device.string("nodeId") != id && inventory::id(&device)? != id {
+            return Err("Mismatched device identifier");
+        }
         let op = args.string("operation");
         let tags = match device.field("tags") {
             Json::Null => device.field("Tags"),

@@ -419,11 +419,17 @@ test("tag merges require a device and a complete tag list, including the Tags al
     if (path.endsWith("/missing")) return {};
     if (path.endsWith("/unknown")) return { id: "unknown" };
     if (path.endsWith("/null")) return { id: "null", tags: null };
-    return { id: "z", tags: null, Tags: ["tag:existing"] };
+    return { id: "z", nodeId: "node-z", tags: null, Tags: ["tag:existing"] };
   });
   const client = await stdio(t, { ...mock.env, ...write });
   const tags = ["tag:blue"];
   for (const operation of ["add_tags", "remove_tags"]) {
+    await denied(
+      client,
+      "manage_device_tags",
+      { operation, deviceId: "other", tags },
+      /Mismatched/,
+    );
     for (const deviceId of ["missing", "unknown", "null"]) {
       await denied(
         client,
@@ -434,7 +440,7 @@ test("tag merges require a device and a complete tag list, including the Tags al
     }
   }
   assert.deepEqual(
-    (await call(client, "preview_device_tags", { deviceId: "z", tags }))
+    (await call(client, "preview_device_tags", { deviceId: "node-z", tags }))
       .current,
     ["tag:existing"],
   );
@@ -448,6 +454,31 @@ test("tag merges require a device and a complete tag list, including the Tags al
       .filter((r) => r.method !== "GET")
       .map((r) => [r.path, JSON.parse(r.body)]),
     [["/api/v2/device/z/tags", { tags: ["tag:existing", "tag:blue"] }]],
+  );
+});
+
+test("permitted mutations reach the expected endpoints at their minimum risk", async (t) => {
+  const mock = await api(t, ({ method }) =>
+    method === "GET" ? { enabledRoutes: ["10.0.0.0/8"] } : {},
+  );
+  const writer = await stdio(t, { ...mock.env, ...write });
+  const owner = await stdio(t, { ...mock.env, ...admin });
+  await call(writer, "device_action", { action: "expire-key", deviceId: "z" });
+  const config = { endpointUrl: "https://example.invalid" };
+  await call(writer, "manage_webhooks", { operation: "create", config });
+  await call(owner, "manage_exit_nodes", {
+    operation: "advertise",
+    deviceId: "z",
+    routes: ["::/0"],
+  });
+  assert.deepEqual(
+    mock.requests.map(({ method, path, body }) => [method, path, body]),
+    [
+      ["POST", "/api/v2/device/z/expire", ""],
+      ["POST", "/api/v2/tailnet/-/webhooks", JSON.stringify(config)],
+      ["GET", "/api/v2/device/z/routes", ""],
+      ["POST", "/api/v2/device/z/routes", '{"routes":["10.0.0.0/8","::/0"]}'],
+    ],
   );
 });
 

@@ -130,12 +130,15 @@ int64_t fetch_bytes(const char *url, size_t url_len, uint8_t method, const char 
     }
 #undef SET
     CURLcode code = curl_easy_perform(curl);
-    if (code == CURLE_OPERATION_TIMEDOUT)
+    if (curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) != CURLE_OK)
+        goto done;
+    if (status == 401)
+        result = -status;
+    else if (code == CURLE_OPERATION_TIMEDOUT)
         result = TIMED_OUT;
     else if (error)
         result = error;
-    else if (code == CURLE_OK &&
-             curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) == CURLE_OK && status >= 100)
+    else if (code == CURLE_OK && status >= 100)
         result = status >= 200 && status < 300 && status != 206 ? (int64_t)output.size : -status;
 done:
     curl_easy_cleanup(curl);

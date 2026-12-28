@@ -140,7 +140,11 @@ test("a 401 evicts the rejected OAuth token without replaying a write", async (t
   const mock = await api(t, ({ path, method }) => {
     if (path.endsWith("/oauth/token"))
       return { access_token: `token-${++exchanges}`, expires_in: 3600 };
-    if (method === "POST") return new Response(null, { status: 401 });
+    if (method === "POST")
+      return new Response("truncated", {
+        status: 401,
+        headers: { "Content-Length": "128", Connection: "close" },
+      });
     return { devices: [] };
   });
   const client = await stdio(t, {
