@@ -1,8 +1,8 @@
 use super::*;
 use axum::{
     Router,
-    extract::{ConnectInfo, Request},
-    http::StatusCode,
+    extract::{ConnectInfo, Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -78,12 +78,18 @@ pub async fn probe(host: &str, port: u16) -> Result<()> {
     Ok(())
 }
 
-pub async fn serve(server: Server, host: String, port: u16) -> Result<()> {
-    let token = setting("MCP_HTTP_BEARER_TOKEN", "");
-    ensure!(token.len() >= 32, "HTTP bearer requires 32 characters");
-    let expected = Arc::new(format!("Bearer {token}"));
-    let hosts = Arc::new(
-        setting("MCP_ALLOWED_HOSTS", "")
+struct HttpAccess {
+    expected: String,
+    hosts: Vec<String>,
+    origins: Vec<String>,
+    buckets: Mutex<HashMap<IpAddr, (Instant, u32)>>,
+}
+
+impl HttpAccess {
+    fn from_settings() -> Result<Self> {
+        let token = setting("MCP_HTTP_BEARER_TOKEN", "");
+        ensure!(token.len() >= 32, "HTTP bearer requires 32 characters");
+        let hosts = setting("MCP_ALLOWED_HOSTS", "")
             .split(',')
             .map(str::trim)
             .filter_map(|s| {
@@ -92,90 +98,120 @@ pub async fn serve(server: Server, host: String, port: u16) -> Result<()> {
                     .map(|ip| ip.to_string())
                     .or_else(|| hostname(s))
             })
-            .collect::<Vec<_>>(),
-    );
-    let origins = Arc::new(setting("MCP_ALLOWED_ORIGINS", ""));
-    let buckets = Arc::new(Mutex::new(HashMap::<IpAddr, (Instant, u32)>::new()));
-    let guard = middleware::from_fn(
-        move |ConnectInfo(addr): ConnectInfo<SocketAddr>, req: Request, next: Next| {
-            let (expected, hosts, origins, buckets) = (
-                expected.clone(),
-                hosts.clone(),
-                origins.clone(),
-                buckets.clone(),
-            );
-            async move {
-                if req.uri().path() == "/health" {
-                    return Ok(next.run(req).await);
-                }
-                {
-                    let mut map = buckets.lock().unwrap();
-                    map.retain(|_, (start, _)| start.elapsed() < Duration::from_secs(60));
-                    let count = &mut map.entry(addr.ip()).or_insert((Instant::now(), 0)).1;
-                    *count += 1;
-                    if *count > 120 {
-                        return Err(StatusCode::TOO_MANY_REQUESTS);
-                    }
-                }
+            .collect();
+        let origins = setting("MCP_ALLOWED_ORIGINS", "")
+            .split(',')
+            .map(str::trim)
+            .filter(|origin| {
+                reqwest::Url::parse(origin).is_ok_and(|url| {
+                    matches!(url.scheme(), "http" | "https")
+                        && url.origin().ascii_serialization() == *origin
+                })
+            })
+            .map(str::to_owned)
+            .collect();
+        Ok(Self {
+            expected: format!("Bearer {token}"),
+            hosts,
+            origins,
+            buckets: Mutex::default(),
+        })
+    }
 
-                let h = req.headers();
-                let name = h
-                    .get("host")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(hostname)
-                    .ok_or(StatusCode::FORBIDDEN)?;
+    fn check_quota(&self, ip: IpAddr) -> Result<(), StatusCode> {
+        let mut map = self
+            .buckets
+            .lock()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        map.retain(|_, (start, _)| start.elapsed() < Duration::from_secs(60));
+        let count = &mut map.entry(ip).or_insert_with(|| (Instant::now(), 0)).1;
+        if *count >= 120 {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        *count += 1;
+        Ok(())
+    }
 
-                if !matches!(name.as_str(), "localhost" | "127.0.0.1" | "::1")
-                    && !name.ends_with(".ts.net")
-                    && !hosts.contains(&name)
-                {
-                    return Err(StatusCode::FORBIDDEN);
-                }
-                let mut values = h.get_all("origin").iter();
-                let origin = values.next().cloned();
-                if values.next().is_some() {
-                    return Err(StatusCode::FORBIDDEN);
-                }
-                if let Some(origin) = &origin {
-                    let o = origin.to_str().map_err(|_| StatusCode::FORBIDDEN)?;
-                    if !origins.split(',').any(|s| s.trim() == o)
-                        || !reqwest::Url::parse(o).is_ok_and(|u| {
-                            matches!(u.scheme(), "http" | "https")
-                                && u.origin().ascii_serialization() == o
-                        })
-                    {
-                        return Err(StatusCode::FORBIDDEN);
-                    }
-                }
-                let mut response: Response = if req.method() == "OPTIONS" && origin.is_some() {
-                    let mut preflight = StatusCode::NO_CONTENT.into_response();
-                    let headers = preflight.headers_mut();
-                    headers.insert("access-control-allow-methods", "POST".parse().unwrap());
-                    headers.insert("access-control-allow-headers", "Authorization, Content-Type, Accept, Mcp-Protocol-Version, Mcp-Method, Mcp-Name, Mcp-Session-Id, Last-Event-ID".parse().unwrap());
-                    headers.insert("access-control-max-age", "600".parse().unwrap());
-                    preflight
-                } else if !h
-                    .get("authorization")
-                    .is_some_and(|s| bool::from(s.as_bytes().ct_eq(expected.as_bytes())))
-                {
-                    StatusCode::UNAUTHORIZED.into_response()
-                } else if req.method() != "POST" {
-                    StatusCode::METHOD_NOT_ALLOWED.into_response()
-                } else {
-                    next.run(req).await
-                };
-                response
-                    .headers_mut()
-                    .append("vary", "Origin".parse().unwrap());
-                if let Some(origin) = origin {
-                    response
-                        .headers_mut()
-                        .insert("access-control-allow-origin", origin);
-                }
-                Ok::<Response, StatusCode>(response)
-            }
-        },
-    );
+    fn check_host(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
+        let name = headers
+            .get("host")
+            .and_then(|v| v.to_str().ok())
+            .and_then(hostname)
+            .ok_or(StatusCode::FORBIDDEN)?;
+        if matches!(name.as_str(), "localhost" | "127.0.0.1" | "::1")
+            || name.ends_with(".ts.net")
+            || self.hosts.contains(&name)
+        {
+            return Ok(());
+        }
+        Err(StatusCode::FORBIDDEN)
+    }
+
+    fn checked_origin(&self, headers: &HeaderMap) -> Result<Option<HeaderValue>, StatusCode> {
+        let mut values = headers.get_all("origin").iter();
+        let Some(origin) = values.next() else {
+            return Ok(None);
+        };
+        if values.next().is_some()
+            || !self
+                .origins
+                .iter()
+                .any(|s| s.as_bytes() == origin.as_bytes())
+        {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        Ok(Some(origin.clone()))
+    }
+
+    fn authenticated(&self, headers: &HeaderMap) -> bool {
+        headers
+            .get("authorization")
+            .is_some_and(|s| bool::from(s.as_bytes().ct_eq(self.expected.as_bytes())))
+    }
+}
+
+fn preflight() -> Response {
+    (StatusCode::NO_CONTENT, [
+        ("access-control-allow-methods", "POST"),
+        ("access-control-allow-headers", "Authorization, Content-Type, Accept, Mcp-Protocol-Version, Mcp-Method, Mcp-Name, Mcp-Session-Id, Last-Event-ID"),
+        ("access-control-max-age", "600"),
+    ]).into_response()
+}
+
+async fn guard(
+    State(access): State<Arc<HttpAccess>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    if req.uri().path() == "/health" {
+        return Ok(next.run(req).await);
+    }
+    access.check_quota(addr.ip())?;
+    access.check_host(req.headers())?;
+    let origin = access.checked_origin(req.headers())?;
+    let mut response = if req.method() == "OPTIONS" && origin.is_some() {
+        preflight()
+    } else if !access.authenticated(req.headers()) {
+        StatusCode::UNAUTHORIZED.into_response()
+    } else if req.method() != "POST" {
+        StatusCode::METHOD_NOT_ALLOWED.into_response()
+    } else {
+        next.run(req).await
+    };
+    response
+        .headers_mut()
+        .append("vary", HeaderValue::from_static("Origin"));
+    if let Some(origin) = origin {
+        response
+            .headers_mut()
+            .insert("access-control-allow-origin", origin);
+    }
+    Ok(response)
+}
+
+pub async fn serve(server: Server, host: String, port: u16) -> Result<()> {
+    let access = Arc::new(HttpAccess::from_settings()?);
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
@@ -189,7 +225,7 @@ pub async fn serve(server: Server, host: String, port: u16) -> Result<()> {
             get(|| async { axum::Json(json!({"status":"ok"})) }),
         )
         .route_service("/mcp", service)
-        .layer(guard);
+        .layer(middleware::from_fn_with_state(access, guard));
 
     ensure!(port != 0, "Invalid port");
     let listener = tokio::net::TcpListener::bind((host, port)).await?;
@@ -203,7 +239,28 @@ pub async fn serve(server: Server, host: String, port: u16) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{hostname, probe_address};
+    use super::{HeaderMap, HeaderValue, HttpAccess, StatusCode, hostname, probe_address};
+
+    #[test]
+    fn preflight_requires_a_trusted_host_and_one_allowed_origin() {
+        let access = HttpAccess {
+            expected: "Bearer fixture".into(),
+            hosts: vec!["server.test".into()],
+            origins: vec!["https://client.test".into()],
+            buckets: Default::default(),
+        };
+        let mut headers = HeaderMap::new();
+        let origin = HeaderValue::from_static("https://client.test");
+        headers.insert("origin", origin.clone());
+        headers.insert("host", HeaderValue::from_static("other.test"));
+        assert_eq!(access.check_host(&headers), Err(StatusCode::FORBIDDEN));
+        headers.insert("host", HeaderValue::from_static("server.test:3000"));
+        assert!(access.check_host(&headers).is_ok());
+        assert_eq!(access.checked_origin(&headers), Ok(Some(origin.clone())));
+        headers.append("origin", origin);
+        assert_eq!(access.checked_origin(&headers), Err(StatusCode::FORBIDDEN));
+    }
+
     #[test]
     fn probe_follows_the_bind_address() {
         for (bind, expected) in [

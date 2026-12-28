@@ -91,6 +91,33 @@ describe("TailscaleApiClient", () => {
     );
   });
 
+  test("sends raw HuJSON with bearer authentication and preserves API errors", async () => {
+    const client = createClient();
+    const policy = "{// example\n}";
+    await client.validateACL(policy);
+    const init = requests[0]?.init;
+    const headers = new Headers(init?.headers);
+    expect(init?.body).toBe(policy);
+    expect(headers.get("content-type")).toBe("application/hujson");
+    expect(headers.get("authorization")).toBe("Bearer tskey-test");
+    globalThis.fetch = Object.assign(
+      async () =>
+        Response.json(
+          { error: "policy rejected" },
+          {
+            status: 422,
+            headers: { "content-type": "application/problem+json" },
+          },
+        ),
+      { preconnect: originalFetch.preconnect },
+    );
+    expect(await client.validateACL(policy)).toEqual({
+      success: false,
+      statusCode: 422,
+      error: "policy rejected",
+    });
+  });
+
   test("only webhook collection operations use the tailnet path", async () => {
     const client = createClient();
     await client.listWebhooks();
