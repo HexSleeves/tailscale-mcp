@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-28
+
+### Added
+
+- Rust and npm tailnet summaries report per-field sources. A verified local profile can supply the tailnet ID, name, Tailnet Lock, Taildrop capability and a MagicDNS fallback.
+- Optional organization lookup by stable tailnet ID supplies a display name and organization ID with `tailnets:read`.
+- The opt-in live check covers Taildrop status, local profile data and REST-only deployments.
+
+### Changed
+
+- `manage_file_sharing` separates local capability from tailnet policy. Legacy `enable` and `disable` now return an error without sending an unsupported settings update. Use the Tailscale admin console for changes.
+
 ## [2.0.1] - 2026-12-28
 
 ### Fixed

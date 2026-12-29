@@ -70,7 +70,7 @@ fn normalize(v: &V, routes: bool) -> Result<V> {
     }
     Ok(d)
 }
-fn normalize_devices(mut rows: Vec<V>, routes: bool) -> Result<Vec<V>> {
+pub(crate) fn normalize_devices(mut rows: Vec<V>, routes: bool) -> Result<Vec<V>> {
     for row in &mut rows {
         *row = normalize(row, routes)?;
     }
@@ -145,7 +145,7 @@ fn page(raw: Vec<V>, a: &V) -> Result<V> {
 }
 
 impl Backend {
-    async fn raw_devices(&self, full: bool) -> Result<Vec<V>> {
+    pub(crate) async fn raw_devices(&self, full: bool) -> Result<Vec<V>> {
         let fields = if full { "?fields=all" } else { "" };
         let mut response = self.get(&format!("{}/devices{fields}", self.tail)).await?;
         match response.get_mut("devices").map(V::take) {
@@ -156,60 +156,6 @@ impl Backend {
 
     pub async fn devices(&self, full: bool) -> Result<Vec<V>> {
         normalize_devices(self.raw_devices(full).await?, true)
-    }
-    async fn summary(&self) -> Result<V> {
-        let settings_path = format!("{}/settings", self.tail);
-        let dns_path = format!("{}/dns/configuration", self.tail);
-        let (settings, dns, devices) = tokio::join!(
-            self.get(&settings_path),
-            self.get(&dns_path),
-            self.devices(false)
-        );
-        let mut out = json!({"source":"rest","devices":devices?});
-        let settings = settings.unwrap_or_default();
-        let dns = dns
-            .ok()
-            .filter(V::is_object)
-            .unwrap_or_else(|| settings["dns"].clone());
-        let magic = match dns["preferences"]["magicDNS"].as_bool() {
-            Some(value) => Some(value),
-            None => self
-                .get(&format!("{}/dns/preferences", self.tail))
-                .await
-                .ok()
-                .and_then(|v| v["magicDNS"].as_bool())
-                .or_else(|| settings["magicDNSEnabled"].as_bool()),
-        };
-        let mut unavailable = Vec::new();
-        for (key, value) in [
-            ("name", settings["name"].as_str().map(V::from)),
-            (
-                "organization",
-                settings["organization"].as_str().map(V::from),
-            ),
-            ("dns", dns.is_object().then_some(dns)),
-            ("magicDNS", magic.map(V::Bool)),
-            (
-                "fileSharing",
-                settings["fileSharing"].as_bool().map(V::Bool),
-            ),
-            (
-                "networkLockEnabled",
-                settings["networkLockEnabled"].as_bool().map(V::Bool),
-            ),
-        ] {
-            if let Some(value) = value {
-                out[key] = value;
-            } else if settings.is_object() {
-                unavailable.push(key);
-            }
-        }
-        if !settings.is_object() {
-            unavailable.push("settings");
-        }
-        out["complete"] = json!(unavailable.is_empty());
-        out["unavailable"] = json!(unavailable);
-        Ok(out)
     }
     pub async fn resource(&self, uri: &str) -> Result<V> {
         Ok(match uri {

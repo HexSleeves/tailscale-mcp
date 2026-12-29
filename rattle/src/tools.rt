@@ -202,27 +202,15 @@ impl Server {
     }
 
     fn file_sharing(&self, op: &str) -> Res<Json> {
-        let path = format!("{}/settings", self.cfg.tail);
-        match op {
-            "get_status" => {
-                let result = self.get(&path)?;
-                if matches!(result, Json::Null) {
-                    return Err("Missing file sharing settings");
-                }
-                Ok(data(result))
-            }
-            "enable" | "disable" => {
-                let value = op == "enable";
-                let body = obj([("fileSharing", Json::Bool(value))]);
-                let msg = if value {
-                    "File sharing enabled"
-                } else {
-                    "File sharing disabled"
-                };
-                Ok(data(or_message(self.post(&path, &body)?, msg)))
-            }
-            _ => Err("Invalid file sharing operation"),
+        if op != "get_status" {
+            return Err("Taildrop policy changes are unsupported. Use the admin console.");
         }
+        let result = self.get(&format!("{}/settings", self.cfg.tail))?;
+        let policy = result.field("fileSharing");
+        if !matches!(policy, Json::Bool(_)) {
+            return Err("Taildrop policy unavailable");
+        }
+        Ok(data(obj([("fileSharing", policy.clone())])))
     }
 
     fn collection(&self, args: &Json, keys: bool) -> Res<Json> {

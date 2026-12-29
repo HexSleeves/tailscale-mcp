@@ -352,7 +352,9 @@ test("writes preserve false and empty arrays and escape each path segment", asyn
     operation: "set_nameservers",
     nameservers: [],
   });
-  await call(client, "manage_file_sharing", { operation: "disable" });
+  for (const operation of ["enable", "disable"]) {
+    await denied(client, "manage_file_sharing", { operation }, /unsupported/);
+  }
   await call(client, "manage_keys", { operation: "delete", keyId: "id?1" });
   await call(client, "manage_webhooks", {
     operation: "test",
@@ -372,7 +374,6 @@ test("writes preserve false and empty arrays and escape each path segment", asyn
     [
       ["POST", "/api/v2/tailnet/org%2Fa/dns/preferences", '{"magicDNS":false}'],
       ["POST", "/api/v2/tailnet/org%2Fa/dns/nameservers", '{"dns":[]}'],
-      ["POST", "/api/v2/tailnet/org%2Fa/settings", '{"fileSharing":false}'],
       ["DELETE", "/api/v2/tailnet/org%2Fa/keys/id%3F1", ""],
       ["POST", "/api/v2/webhooks/foo%2Fbar/test", ""],
       ["POST", "/api/v2/device/a%23b/authorized", '{"authorized":false}'],

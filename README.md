@@ -242,7 +242,7 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 | Tool | Description | Min risk |
 |------|-------------|----------|
 | `get_tailnet_info` | Get detailed information about the configured tailnet | `read` |
-| `manage_file_sharing` | Read (`read`) or update (`write`) tailnet file sharing settings | `read` / `write` |
+| `manage_file_sharing` | Read local Taildrop capability and any available policy with `get_status` | `read` |
 | `manage_exit_nodes` | List exit nodes (`read`); set, clear, advertise, or stop advertising (`admin`) | `read` / `admin` |
 | `manage_webhooks` | List webhooks (`read`); create, delete, or test webhooks (`write`) | `read` / `write` |
 | `manage_device_tags` | Read (`read`) or update (`write`) tags for a device | `read` / `write` |
@@ -304,7 +304,7 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 ### Risk levels
 
 - `read` — list devices, inspect status, read resources, run diagnostics.
-- `write` allows device authorization and device-key expiry, plus updates to ACLs, DNS, routes, policy files, webhooks, tags and file sharing.
+- `write` allows device authorization and device-key expiry, plus updates to ACLs, DNS, routes, policy files, webhooks and tags.
 - `admin` also allows device deletion and deauthorization, connecting or disconnecting the host, creating or deleting auth keys and controlling exit nodes.
 
 ---
@@ -315,7 +315,10 @@ Both stdio and HTTP support 2025 initialization and 2026-07-28 per-request negot
 
 - Call `list_devices` with `{"query":"web","os":"linux","tag":"tag:prod","online":false,"offset":0,"limit":50}`. Filters combine. Search covers IDs, device names, hostnames, addresses and tags. Optional paging sorts by ID and accepts limits of 1–500. Follow `nextOffset` until null. Each page fetches fresh REST inventory, so changes between calls can shift results. Omit paging to retain the full array. `total` counts matches and `complete` means the response contains all matches.
 - Inventory requires `devices:core:read`. REST failures surface as errors. An empty REST list remains empty. `list_local_peers` requires local CLI access and always reports `source: "cli"` and `complete: false`. Summary tools and resources mark unavailable settings in `unavailable` when `feature_settings:read` is missing or the settings request fails.
-- `get_tailnet_info` and `tailscale://tailnet/summary` read DNS configuration separately from general settings. If the configuration omits MagicDNS, the server checks DNS preferences. A missing field is listed in `unavailable` and differs from a setting explicitly set to `false`. If the settings request fails, `unavailable` includes `settings` and any accessible DNS data and devices are still returned.
+- `get_tailnet_info` and `tailscale://tailnet/summary` keep `source: "rest"` for device inventory. The `sources` map reports `rest`, `cli`, `configured` or `unavailable` for each field. An unavailable value is omitted. A verified disabled setting is `false`. The original `complete` and `unavailable` fields still cover name, organization, DNS, MagicDNS, file sharing and Tailnet Lock.
+- The local CLI can supply the tailnet name, stable `id`, Tailnet Lock and Taildrop capability. The running profile must match the configured stable ID or a non-external REST device by node ID. The server checks the profile again after reading lock status. MagicDNS uses DNS configuration, DNS preferences, legacy settings, then the matched CLI. Containers without a CLI retain REST data.
+- With optional `tailnets:read`, the server looks up the matching stable ID in the [organization tailnet list](https://tailscale.com/docs/features/tailnet-creation-api) for a display name and `organizationId`. It checks up to 10 pages. Set `TAILSCALE_TAILNET` to a stable ID such as `T123456CNTRL` for this lookup without a local profile. The organization ID never substitutes for an organization name.
+- `manage_file_sharing` with `get_status` separates the local node’s advertised `fileSharingAvailable` capability from `fileSharingPolicyEnabled` (also returned as `fileSharing` when known). A capability alone cannot establish tailnet policy or guarantee transfers. The public settings API lacks a supported Taildrop toggle. Legacy `enable` and `disable` requests fail without a write. Use the Tailscale admin console to change policy.
 - Use `tailnet_health` for reported status counts. Unknown status is counted separately. `diagnose_device` takes `{"deviceId":"node-id"}` and also requires `devices:routes:read`. Pending routes may be intentional. Neither tool probes connectivity. `device_key_expiry` accepts `{"days":30}` (default 30, range 0–365), includes already expired device keys and counts disabled or unknown expirations separately.
 - `preview_device_tags` accepts `{"deviceId":"node-id","tags":["tag:web"]}`. It shows additions and removals without checking tag ownership. `validate_policy` accepts `{"policy":"{\"acls\":[] }"}` and sends the proposal to the validation endpoint. Grant `policy_file:read` with `devices:core:read` and `devices:posture_attributes:read`. Existing `manage_acl` validation retains its write gate.
 - `configuration_history` requires `logs:configuration:read`. Try `{"start":"2026-01-01T00:00:00Z","end":"2026-01-01T01:00:00Z","limit":50}` with a recent interval. The server permits up to 24 hours and returns the last 1–500 events (default 50) with actor and target metadata. It omits raw before/after values. Treat device names and identities as sensitive.

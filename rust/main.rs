@@ -3,6 +3,7 @@ mod cli;
 mod http;
 mod inventory;
 mod log;
+mod summary;
 mod tools;
 use anyhow::{Context, Result, bail, ensure};
 use api::Backend;

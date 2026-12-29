@@ -163,11 +163,9 @@ export class TailscaleApiClient {
     return this.request(`/tailnet/${this.tailnet}/settings`);
   }
 
-  async setTailnetSettings(settings: unknown): Promise<ApiResult<unknown>> {
-    return this.request(`/tailnet/${this.tailnet}/settings`, {
-      method: "POST",
-      json: settings,
-    });
+  async listOrganizationTailnets(cursor?: string): Promise<ApiResult<unknown>> {
+    const query = cursor ? `?${new URLSearchParams({ cursor })}` : "";
+    return this.request(`/organizations/-/tailnets${query}`);
   }
 
   async listWebhooks(): Promise<ApiResult<unknown>> {

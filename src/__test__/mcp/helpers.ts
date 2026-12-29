@@ -65,6 +65,7 @@ export const sampleDevice: DeviceSummary = {
 
 export const sampleSummary: TailnetSummary = {
   source: "rest",
+  sources: { devices: "rest", name: "rest", organization: "rest" },
   complete: true,
   unavailable: [],
   name: "my-tailnet",
@@ -115,10 +116,6 @@ export function makeFakeService(): TailscaleService {
     getTailnetSettings: async () => ({
       success: true,
       data: { fileSharing: false },
-    }),
-    setTailnetSettings: async (_s: unknown) => ({
-      success: true,
-      data: undefined,
     }),
     listWebhooks: async () => ({ success: true, data: [] }),
     createWebhook: async (_cfg: unknown) => ({

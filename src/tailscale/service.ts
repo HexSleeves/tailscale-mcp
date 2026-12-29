@@ -7,12 +7,16 @@ import {
 import type { AppLogger } from "../observability/logger.js";
 import { type ApiResult, TailscaleApiClient } from "./api-client.js";
 import { TailscaleCliClient } from "./cli-client.js";
+import { fileSharingStatus, tailnetSummary } from "./summary.js";
 
 export class TailscaleService {
   readonly api: TailscaleApiClient;
   readonly cli: TailscaleCliClient;
 
+  private readonly selector: string;
+
   private constructor(config: AppConfig, logger: AppLogger) {
+    this.selector = config.TAILSCALE_TAILNET;
     this.api = new TailscaleApiClient(config, logger);
     this.cli = new TailscaleCliClient(
       config.TAILSCALE_CLI_PATH,
@@ -150,74 +154,13 @@ export class TailscaleService {
   }
 
   async getTailnetSummary(): Promise<TailnetSummary> {
-    const [tailnet, devices, configuration] = await Promise.all([
-      this.api.getTailnetSettings(),
-      this.listDevices(),
-      this.api.getDNSConfiguration(),
-    ]);
-    const settings = tailnet.success ? asRecord(tailnet.data) : undefined;
-    const record = settings ?? {};
-    const dns =
-      (configuration.success ? asRecord(configuration.data) : undefined) ??
-      asRecord(record.dns);
-    let magicDNS = asRecord(dns?.preferences)?.magicDNS;
-    if (typeof magicDNS !== "boolean") {
-      const preferences = await this.api.getDNSPreferences();
-      magicDNS = preferences.success
-        ? asRecord(preferences.data)?.magicDNS
-        : undefined;
-    }
-    const fields = {
-      name: typeof record.name === "string" ? record.name : undefined,
-      organization:
-        typeof record.organization === "string"
-          ? record.organization
-          : undefined,
-      dns,
-      magicDNS:
-        typeof magicDNS === "boolean"
-          ? magicDNS
-          : typeof record.magicDNSEnabled === "boolean"
-            ? record.magicDNSEnabled
-            : undefined,
-      fileSharing:
-        typeof record.fileSharing === "boolean"
-          ? record.fileSharing
-          : undefined,
-      networkLockEnabled:
-        typeof record.networkLockEnabled === "boolean"
-          ? record.networkLockEnabled
-          : undefined,
-    };
-    const unavailable: TailnetSummary["unavailable"] = settings
-      ? summaryFields.filter((field) => fields[field] === undefined)
-      : ["settings"];
+    return tailnetSummary(this.api, this.cli, this.selector);
+  }
 
-    return {
-      source: "rest",
-      complete: unavailable.length === 0,
-      unavailable,
-      ...fields,
-      devices,
-    };
+  async getFileSharingStatus() {
+    return fileSharingStatus(this.api, this.cli, this.selector);
   }
 }
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  return undefined;
-}
-
-const summaryFields = [
-  "name",
-  "organization",
-  "dns",
-  "magicDNS",
-  "fileSharing",
-  "networkLockEnabled",
-] as const;
 
 function readStringArray(value: unknown, key: string): string[] {
   const record =

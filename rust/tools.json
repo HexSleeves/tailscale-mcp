@@ -632,22 +632,18 @@
     {
       "name": "get_tailnet_info",
       "title": "Get Tailnet Info",
-      "description": "Get detailed information about the configured tailnet.",
+      "description": "Get REST inventory and per-field sources for the configured tailnet, including verified local status when available.",
       "inputSchema": {
         "type": "object",
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "includeDetails": {
             "default": false,
             "type": "boolean"
           }
-        }
-      },
-      "annotations": {
-        "readOnlyHint": true
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
       },
       "outputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "properties": {
           "tailnet": {
@@ -678,8 +674,30 @@
               "name": {
                 "type": "string"
               },
+              "id": {
+                "type": "string"
+              },
+              "organizationId": {
+                "type": "string"
+              },
               "organization": {
                 "type": "string"
+              },
+              "sources": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "enum": ["rest", "cli", "configured", "unavailable"]
+                }
+              },
+              "fileSharingAvailable": {
+                "type": "boolean"
+              },
+              "fileSharingPolicyEnabled": {
+                "type": "boolean"
               },
               "dns": {},
               "magicDNS": {
@@ -765,36 +783,46 @@
                 }
               }
             },
-            "required": ["source", "complete", "unavailable", "devices"],
+            "required": [
+              "source",
+              "complete",
+              "unavailable",
+              "sources",
+              "devices"
+            ],
             "additionalProperties": false
           }
         },
         "required": ["tailnet"],
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
       }
     },
     {
       "name": "manage_file_sharing",
       "title": "Manage File Sharing",
-      "description": "Read or update tailnet file sharing settings.",
+      "description": "Read Taildrop status with get_status. Policy changes via enable and disable are unsupported.",
       "inputSchema": {
         "type": "object",
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "operation": {
             "type": "string",
             "enum": ["get_status", "enable", "disable"]
           }
         },
-        "required": ["operation"]
+        "required": ["operation"],
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
       },
       "outputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "properties": {
           "data": {}
         },
         "required": ["data"],
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false
       }
     },

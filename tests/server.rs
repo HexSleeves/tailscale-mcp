@@ -15,6 +15,7 @@ async fn fixture(
     observed: Arc<Mutex<Vec<String>>>,
 ) -> (axum::http::StatusCode, Json<V>) {
     let path = req.uri().path().strip_prefix("/proxy").unwrap().to_owned();
+    let query = req.uri().query().unwrap_or_default().to_owned();
     let method = req.method().clone();
     if path != "/api/v2/oauth/token" {
         assert_eq!(req.headers()["authorization"], "Bearer fixture-token")
@@ -24,7 +25,7 @@ async fn fixture(
         "{method} {path} {}",
         String::from_utf8_lossy(&body)
     ));
-    let device = json!({"id":"a","name":"web","tags":[null,42,"tag:web"],"connectedToControl":false,"expires":"2000-01-01T00:00:00Z"});
+    let device = json!({"id":"a","name":"web","nodeId":"n1","isExternal":false,"tags":[null,42,"tag:web"],"connectedToControl":false,"expires":"2000-01-01T00:00:00Z"});
     if path.ends_with("/acl/validate") && body.as_ref() == b"invalid" {
         return (
             axum::http::StatusCode::BAD_REQUEST,
@@ -36,11 +37,21 @@ async fn fixture(
     (
         axum::http::StatusCode::OK,
         Json(match path.as_str() {
+            "/api/v2/organizations/-/tailnets" if query == "cursor=a%2Bb%26c" => {
+                json!({"tailnets":[{"id":"T123CNTRL","displayName":"Verified","orgId":"o2CNTRL"}]})
+            }
+            "/api/v2/organizations/-/tailnets" => {
+                json!({"tailnets":[{"id":"T456CNTRL","displayName":"Unrelated"}],"cursor":"a+b&c"})
+            }
             "/api/v2/tailnet/-/dns/nameservers" => V::Null,
             "/api/v2/tailnet/-/dns/configuration" => {
                 json!({"preferences":{"magicDNS":false},"searchPaths":[]})
             }
             "/api/v2/tailnet/limited/devices" => json!({"devices":[device]}),
+            "/api/v2/tailnet/shared/devices" => {
+                json!({"devices":[{"id":"a","nodeId":"n1","isExternal":true}]})
+            }
+            "/api/v2/tailnet/T123CNTRL/devices" => json!({"devices":[]}),
             "/api/v2/tailnet/limited/settings" | "/api/v2/tailnet/limited/dns/configuration" => {
                 V::Null
             }
@@ -514,11 +525,6 @@ async fn admin_dispatch_and_explicit_values() {
             "POST /api/v2/tailnet/-/acl {}",
         ),
         (
-            "manage_file_sharing",
-            json!({"operation":"disable"}),
-            r#"POST /api/v2/tailnet/-/settings {"fileSharing":false}"#,
-        ),
-        (
             "device_action",
             json!({"action":"delete","deviceId":"a"}),
             "DELETE /api/v2/device/a ",
@@ -599,4 +605,83 @@ async fn cli_failures_preserve_limits_and_redact_arguments() {
     let r=c.rpc("tools/call",json!({"name":"connect_network","arguments":{"authKey":"sensitive-example","hostname":""}})).await;
     let text = r["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("invalid hostname") && !text.contains("sensitive-example"));
+}
+
+#[tokio::test]
+async fn taildrop_updates_never_contact_upstream() {
+    let mut c = Client::start("admin").await;
+    for operation in ["enable", "disable"] {
+        c.denied("manage_file_sharing", json!({"operation":operation}))
+            .await;
+    }
+    assert!(c.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn explicit_id_allows_rest_only_organization_lookup() {
+    let mut c = Client::with_env(
+        "read",
+        &[
+            ("TAILSCALE_TAILNET", "T123CNTRL"),
+            ("TAILSCALE_CLI_PATH", "missing-cli-fixture"),
+        ],
+    )
+    .await;
+    let info = c.tool("get_tailnet_info", json!({})).await;
+    let t = &info["tailnet"];
+    assert_eq!(t["organizationId"], "o2CNTRL");
+    assert_eq!(t["name"], "Verified");
+    assert_eq!(t["sources"]["networkLockEnabled"], "unavailable");
+    assert_eq!(t["sources"]["fileSharingAvailable"], "unavailable");
+    assert_only_token_post(&c);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn combine_only_verified_members_and_distinguish_policy_from_capability() {
+    let mut c = Client::with_env("read", &[("FIXTURE_MODE", "member")]).await;
+    let info = c.tool("get_tailnet_info", json!({})).await;
+    let t = &info["tailnet"];
+    assert_eq!(t["id"], "T123CNTRL");
+    assert_eq!(t["name"], "Verified");
+    assert_eq!(t["organizationId"], "o2CNTRL");
+    assert!(t.get("organization").is_none());
+    assert_eq!(t["magicDNS"], false);
+    assert_eq!(t["sources"]["magicDNS"], "rest");
+    assert_eq!(t["networkLockEnabled"], false);
+    assert_eq!(t["sources"]["networkLockEnabled"], "cli");
+    assert_eq!(t["fileSharingAvailable"], true);
+    assert_eq!(t["fileSharingPolicyEnabled"], false);
+    assert!(!info.to_string().contains("private-fixture"));
+    let sharing = c
+        .tool("manage_file_sharing", json!({"operation":"get_status"}))
+        .await;
+    assert_eq!(sharing["data"]["fileSharingAvailable"], true);
+    assert_eq!(sharing["data"]["fileSharing"], false);
+    assert_only_token_post(&c);
+    let mut shared = Client::with_env(
+        "read",
+        &[("TAILSCALE_TAILNET", "shared"), ("FIXTURE_MODE", "member")],
+    )
+    .await;
+    let info = shared.tool("get_tailnet_info", json!({})).await;
+    let t = &info["tailnet"];
+    for key in [
+        "name",
+        "id",
+        "organizationId",
+        "networkLockEnabled",
+        "fileSharingAvailable",
+    ] {
+        assert!(t.get(key).is_none());
+        assert_eq!(t["sources"][key], "unavailable");
+    }
+    assert!(
+        !shared
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains("organizations/"))
+    );
 }

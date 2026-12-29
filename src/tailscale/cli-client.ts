@@ -30,7 +30,15 @@ export class TailscaleCliClient {
   }
 
   async status(): Promise<CliResult<unknown>> {
-    const result = await this.execute(["status", "--json"]);
+    return this.readJson(["status", "--json"]);
+  }
+
+  async lockStatus(): Promise<CliResult<unknown>> {
+    return this.readJson(["lock", "status", "--json"]);
+  }
+
+  private async readJson(args: string[]): Promise<CliResult<unknown>> {
+    const result = await this.execute(args);
     if (!result.success) {
       return result;
     }
@@ -130,6 +138,11 @@ export class TailscaleCliClient {
       const proc = spawn(this.cliPath, args, {
         stdio: ["ignore", "pipe", "pipe"],
         shell: false,
+        env: Object.fromEntries(
+          Object.entries(process.env).filter(
+            ([key]) => !/^(TAILSCALE|MCP)_/i.test(key),
+          ),
+        ),
       });
 
       let stopped = false;

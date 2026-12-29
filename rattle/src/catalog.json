@@ -1,7 +1,7 @@
 {
   "server": {
     "name": "tailscale-mcp-server",
-    "version": "2.0.1"
+    "version": "2.1.0"
   },
   "tools": {
     "tools": [
@@ -637,7 +637,7 @@
       {
         "name": "get_tailnet_info",
         "title": "Get Tailnet Info",
-        "description": "Get detailed information about the configured tailnet.",
+        "description": "Get REST inventory and per-field sources for the configured tailnet, including verified local status when available.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -679,8 +679,30 @@
                 "name": {
                   "type": "string"
                 },
+                "id": {
+                  "type": "string"
+                },
+                "organizationId": {
+                  "type": "string"
+                },
                 "organization": {
                   "type": "string"
+                },
+                "sources": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "enum": ["rest", "cli", "configured", "unavailable"]
+                  }
+                },
+                "fileSharingAvailable": {
+                  "type": "boolean"
+                },
+                "fileSharingPolicyEnabled": {
+                  "type": "boolean"
                 },
                 "dns": {},
                 "magicDNS": {
@@ -766,7 +788,13 @@
                   }
                 }
               },
-              "required": ["source", "complete", "unavailable", "devices"],
+              "required": [
+                "source",
+                "complete",
+                "unavailable",
+                "sources",
+                "devices"
+              ],
               "additionalProperties": false
             }
           },
@@ -781,7 +809,7 @@
       {
         "name": "manage_file_sharing",
         "title": "Manage File Sharing",
-        "description": "Read or update tailnet file sharing settings.",
+        "description": "Read Taildrop status with get_status. Policy changes via enable and disable are unsupported.",
         "inputSchema": {
           "type": "object",
           "properties": {

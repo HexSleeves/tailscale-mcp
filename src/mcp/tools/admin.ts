@@ -20,7 +20,8 @@ export function registerAdminTools(
     "get_tailnet_info",
     {
       title: "Get Tailnet Info",
-      description: "Get detailed information about the configured tailnet.",
+      description:
+        "Get REST inventory and per-field sources for the configured tailnet, including verified local status when available.",
       inputSchema: z.object({ includeDetails: z.boolean().default(false) }),
       outputSchema: TailnetOutputSchema,
       annotations: { readOnlyHint: true },
@@ -43,7 +44,8 @@ export function registerAdminTools(
     "manage_file_sharing",
     {
       title: "Manage File Sharing",
-      description: "Read or update tailnet file sharing settings.",
+      description:
+        "Read Taildrop status with get_status. Policy changes via enable and disable are unsupported.",
       inputSchema: z.object({
         operation: z.enum(["get_status", "enable", "disable"]),
       }),
@@ -55,20 +57,12 @@ export function registerAdminTools(
           context.config,
           input.operation === "get_status" ? "read" : "write",
         );
-        const result =
-          input.operation === "get_status"
-            ? await context.tailscale.api.getTailnetSettings()
-            : await context.tailscale.api.setTailnetSettings({
-                fileSharing: input.operation === "enable",
-              });
-        if (!result.success) {
-          throw new Error(result.error ?? "File sharing operation failed");
+        if (input.operation !== "get_status") {
+          throw new Error(
+            "Tailscale does not support Taildrop policy changes through this API. Use the admin console.",
+          );
         }
-        if (input.operation === "get_status" && result.data == null)
-          throw new Error("File sharing response missing");
-        const data = result.data ?? {
-          message: `File sharing ${input.operation === "enable" ? "enabled" : "disabled"}`,
-        };
+        const data = await context.tailscale.getFileSharingStatus();
         return { structuredContent: { data }, content: jsonContent({ data }) };
       } catch (error) {
         return toMcpError(error);

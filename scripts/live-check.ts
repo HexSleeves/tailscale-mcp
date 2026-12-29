@@ -50,6 +50,12 @@ if (TAILSCALE_OAUTH_CLIENT_ID && TAILSCALE_OAUTH_CLIENT_SECRET) {
 const cwd = mkdtempSync(join(tmpdir(), "tailscale-live-"));
 const client = new Client({ name: "tailscale-live-check", version });
 const npm = process.argv.includes("--npm");
+const restOnly = process.argv.includes("--rest-only");
+const requireLocal = process.argv.includes("--require-local");
+const requireOrganization = process.argv.includes("--require-organization");
+if (restOnly) env.TAILSCALE_CLI_PATH = join(cwd, "no-local-cli");
+else if (process.env.TAILSCALE_CLI_PATH)
+  env.TAILSCALE_CLI_PATH = process.env.TAILSCALE_CLI_PATH;
 const exe =
   process.platform === "win32"
     ? "tailscale-mcp-server.exe"
@@ -93,6 +99,16 @@ try {
     .object({ data: z.object({ magicDNS: z.boolean() }) })
     .parse(await call("manage_dns", { operation: "get_preferences" }));
   const { tailnet } = TailnetOutputSchema.parse(await call("get_tailnet_info"));
+  const { data: sharing } = z
+    .object({
+      data: z.object({
+        fileSharing: z.boolean().optional(),
+        fileSharingAvailable: z.boolean().optional(),
+        fileSharingPolicyEnabled: z.boolean().optional(),
+        sources: z.record(z.string(), z.string()),
+      }),
+    })
+    .parse(await call("manage_file_sharing", { operation: "get_status" }));
   step = "tailscale://tailnet/summary";
   const { contents } = await client.readResource({ uri: step });
   const content = contents[0];
@@ -110,9 +126,48 @@ try {
         !Array.isArray(summary.dns),
     );
     assert(!summary.unavailable.includes("dns"));
+    assert.equal(summary.sources.devices, "rest");
+    assert.equal(summary.sources.magicDNS, "rest");
+    assert.equal(summary.fileSharing, summary.fileSharingPolicyEnabled);
+    for (const key of [
+      "id",
+      "name",
+      "organization",
+      "organizationId",
+      "fileSharing",
+      "fileSharingAvailable",
+      "fileSharingPolicyEnabled",
+      "networkLockEnabled",
+    ] as const) {
+      assert(summary.sources[key]);
+      assert.equal(
+        summary.sources[key] === "unavailable",
+        summary[key] === undefined,
+      );
+      assert.equal(summary[key], tailnet[key]);
+      assert.equal(summary.sources[key], tailnet.sources[key]);
+    }
+    for (const key of [
+      "fileSharing",
+      "fileSharingPolicyEnabled",
+      "fileSharingAvailable",
+    ] as const) {
+      assert.equal(sharing[key], summary[key]);
+      assert.equal(sharing.sources[key], summary.sources[key]);
+    }
+    if (restOnly) assert(!Object.values(summary.sources).includes("cli"));
+    if (requireLocal) {
+      assert(summary.id && summary.name);
+      assert.equal(summary.sources.networkLockEnabled, "cli");
+      assert.equal(summary.sources.fileSharingAvailable, "cli");
+    }
+    if (requireOrganization) {
+      assert(summary.organizationId);
+      assert.equal(summary.sources.organizationId, "rest");
+    }
   }
   console.log(
-    `${npm ? "npm" : "Rust"} v${version}: ${tools.length} tools, ${inventory.total} devices. Health, DNS and MagicDNS agree. Unavailable: ${tailnet.unavailable.join(", ") || "none"}.`,
+    `${npm ? "npm" : "Rust"} v${version}: ${tools.length} tools, ${inventory.total} devices. Health, DNS and Taildrop agree. Lock ${tailnet.sources.networkLockEnabled}, capability ${tailnet.sources.fileSharingAvailable}, org ID ${tailnet.sources.organizationId}. Unavailable: ${tailnet.unavailable.join(", ") || "none"}.`,
   );
 } catch {
   // Transport errors and assertion diffs can include credentials or device data.

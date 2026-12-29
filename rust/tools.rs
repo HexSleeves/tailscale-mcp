@@ -142,13 +142,11 @@ impl Backend {
             }
             "manage_dns" => data(self.dns(op, a).await?),
             "manage_file_sharing" => {
-                let path = format!("{}/settings", self.tail);
-                data(if op == "get_status" {
-                    self.get(&path).await?
-                } else {
-                    self.post(&path, json!({"fileSharing":op=="enable"}))
-                        .await?
-                })
+                ensure!(
+                    op == "get_status",
+                    "Tailscale does not support Taildrop policy changes through this API. Use the admin console."
+                );
+                data(self.file_sharing_status().await)
             }
             "manage_keys" => data(self.keys(op, a).await?),
             "manage_webhooks" => data(self.webhooks(op, a).await?),

@@ -62,52 +62,35 @@ describe("get_tailnet_info handler", () => {
 });
 
 describe("manage_file_sharing handler", () => {
-  test("success path — get_status returns settings", async () => {
+  test("get_status distinguishes policy from local availability", async () => {
     const { server, svc } = buildServer("read");
-    svc.api.getTailnetSettings = async () => ({
-      success: true,
-      data: { fileSharing: true },
-    });
-
+    const data = {
+      fileSharing: false,
+      fileSharingPolicyEnabled: false,
+      fileSharingAvailable: true,
+      sources: {
+        fileSharing: "rest",
+        fileSharingPolicyEnabled: "rest",
+        fileSharingAvailable: "cli",
+      },
+    } as const;
+    svc.getFileSharingStatus = async () => data;
     const result = (await server.callTool("manage_file_sharing", {
       operation: "get_status",
     })) as CallToolResult;
-
-    expect(result.isError).toBeUndefined();
-    const text = (result.content as Array<{ text: string }>)[0].text;
-    const parsed = JSON.parse(text);
-    expect(parsed.data.fileSharing).toBe(true);
+    expect(result.structuredContent).toEqual({ data });
   });
 
-  test("success path — enable sets file sharing", async () => {
-    const { server, svc } = buildServer("write");
-    svc.api.setTailnetSettings = async () => ({
-      success: true,
-      data: undefined,
+  for (const operation of ["enable", "disable"]) {
+    test(`${operation} fails even with admin access`, async () => {
+      const { server } = buildServer("admin");
+      const result = (await server.callTool("manage_file_sharing", {
+        operation,
+      })) as CallToolResult;
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain("admin console");
     });
-
-    const result = (await server.callTool("manage_file_sharing", {
-      operation: "enable",
-    })) as CallToolResult;
-
-    expect(result.isError).toBeUndefined();
-  });
-
-  test("error path — API returns failure → isError result", async () => {
-    const { server, svc } = buildServer("write");
-    svc.api.setTailnetSettings = async () => ({
-      success: false,
-      error: "permission denied",
-    });
-
-    const result = (await server.callTool("manage_file_sharing", {
-      operation: "enable",
-    })) as CallToolResult;
-
-    expect(result.isError).toBe(true);
-    const text = (result.content as Array<{ text: string }>)[0].text;
-    expect(text).toContain("permission denied");
-  });
+  }
 });
 
 describe("manage_exit_nodes handler", () => {

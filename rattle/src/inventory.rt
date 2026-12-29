@@ -209,6 +209,12 @@ impl Server {
         } else {
             missing.push(text("settings"));
         }
+        let mut sources = obj([("devices", text("rest"))]);
+        for key in ["name", "organization", "dns", "magicDNS", "fileSharing", "networkLockEnabled"] {
+            let source = if matches!(result.field(key), Json::Null) { "unavailable" } else { "rest" };
+            sources.put(key, text(source));
+        }
+        result.put("sources", sources);
         result.put("complete", Json::Bool(missing.is_empty()));
         result.put("unavailable", Json::Array(missing));
         Ok(result)
