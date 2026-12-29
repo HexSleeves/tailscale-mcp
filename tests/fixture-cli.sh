@@ -4,7 +4,7 @@ test -z "${TAILSCALE_OAUTH_CLIENT_SECRET:-}" || exit 1
 case "${FIXTURE_MODE:-}" in
   member)
     case "$*" in
-      "status --json") echo '{"BackendState":"Running","CurrentTailnet":{"StableID":"T123CNTRL","Name":"Local","MagicDNSEnabled":true},"Self":{"ID":"n1","Online":true,"CapMap":{"https://tailscale.com/cap/file-sharing":[],"private-fixture":[]}}}' ;;
+      "status --json") echo '{"BackendState":"Running","CurrentTailnet":{"StableID":"T123CNTRL","Name":"Local","MagicDNSSuffix":"example.ts.net","MagicDNSEnabled":true},"Peer":{"private":{"ID":"n2","HostName":"desk","TaildropTarget":1},"other":{"ID":"n3","HostName":"phone","TaildropTarget":5},"another":{"ID":"n4","TaildropTarget":9}},"Self":{"ID":"n1","Online":true,"CapMap":{"https://tailscale.com/cap/file-sharing":[],"private-fixture":[]}}}' ;;
       "lock status --json") echo '{"Enabled":false}' ;;
       *) exit 1 ;;
     esac

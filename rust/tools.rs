@@ -88,6 +88,7 @@ fn required(name: &str, op: &str, action: &str) -> u8 {
             | "get_version"
             | "get_tailnet_info"
             | "get_version_info"
+            | "get_taildrop_status"
             | "tailnet_health"
             | "diagnose_device"
             | "list_local_peers"
@@ -141,6 +142,7 @@ impl Backend {
                 json!({"valid":policy_valid(&details),"details":details})
             }
             "manage_dns" => data(self.dns(op, a).await?),
+            "get_taildrop_status" => self.taildrop_status(a).await?,
             "manage_file_sharing" => {
                 ensure!(
                     op == "get_status",

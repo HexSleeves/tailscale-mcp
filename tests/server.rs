@@ -26,6 +26,23 @@ async fn fixture(
         String::from_utf8_lossy(&body)
     ));
     let device = json!({"id":"a","name":"web","nodeId":"n1","isExternal":false,"tags":[null,42,"tag:web"],"connectedToControl":false,"expires":"2000-01-01T00:00:00Z"});
+    if path.ends_with("/logging/configuration") && query.contains("event=") {
+        assert!(query.contains("event=TAILNET.ENABLE.FILE_SHARING"));
+        assert!(query.contains("event=TAILNET.DISABLE.FILE_SHARING"));
+        if path.contains("/limited/") {
+            return (
+                axum::http::StatusCode::FORBIDDEN,
+                Json(json!({"message":"sensitive"})),
+            );
+        }
+        let at = (jiff::Timestamp::now() - jiff::SignedDuration::from_mins(1)).to_string();
+        return (
+            axum::http::StatusCode::OK,
+            Json(
+                json!({"logs":[{"eventTime":at,"action":"DISABLE","target":{"type":"TAILNET","property":"FILE_SHARING"},"actor":"private"}]}),
+            ),
+        );
+    }
     if path.ends_with("/acl/validate") && body.as_ref() == b"invalid" {
         return (
             axum::http::StatusCode::BAD_REQUEST,
@@ -170,7 +187,7 @@ async fn tool_discovery_and_device_inventory() {
             .as_array()
             .unwrap()
             .len(),
-        25
+        26
     );
     assert_eq!(
         c.tool("get_version_info", json!({})).await["version"],
@@ -684,4 +701,75 @@ async fn combine_only_verified_members_and_distinguish_policy_from_capability() 
             .iter()
             .any(|line| line.contains("organizations/"))
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn taildrop_reports_only_verified_peers_and_separate_audit_evidence() {
+    let mut c = Client::with_env(
+        "read",
+        &[
+            ("FIXTURE_MODE", "member"),
+            ("TAILSCALE_ORGANIZATION_NAME", "Work"),
+            ("TAILSCALE_LEGACY_ID", "legacy"),
+        ],
+    )
+    .await;
+    let info = c.tool("get_tailnet_info", json!({})).await;
+    let t = &info["tailnet"];
+    assert_eq!(
+        t["identity"],
+        json!({"tailnetId":"T123CNTRL","displayName":"Verified","organizationId":"o2CNTRL","organizationName":"Work","legacyId":"legacy","dnsSuffix":"example.ts.net"})
+    );
+    assert_eq!(t["sources"]["organization"], "configured");
+    let status = c
+        .tool("get_taildrop_status", json!({"offset":1,"limit":1}))
+        .await;
+    assert_eq!(
+        status["destinations"],
+        json!({"total":3,"eligible":1,"offline":1,"ownedByOtherUser":1,"nextOffset":2,"devices":[{"id":"n3","name":"phone","status":"offline"}]})
+    );
+    assert_eq!(status["canSendNow"], true);
+    assert_eq!(status["administrativePolicy"]["enabled"], false);
+    assert_eq!(status["administrativePolicy"]["source"], "audit");
+    assert!(!status.to_string().contains("private"));
+    let mut shared = Client::with_env(
+        "read",
+        &[("FIXTURE_MODE", "member"), ("TAILSCALE_TAILNET", "shared")],
+    )
+    .await;
+    let t = shared.tool("get_taildrop_status", json!({})).await;
+    assert!(t["destinations"].is_null() && t["canSendNow"].is_null());
+    assert!(!t.to_string().contains("phone"));
+    assert_only_token_post(&c);
+}
+
+#[tokio::test]
+async fn denied_audit_and_absent_cli_remain_unknown() {
+    let mut c = Client::with_env(
+        "read",
+        &[
+            ("TAILSCALE_TAILNET", "limited"),
+            ("TAILSCALE_CLI_PATH", "fixture-not-installed"),
+        ],
+    )
+    .await;
+    for args in [
+        json!({"daysAgo":89,"lookbackDays":2}),
+        json!({"limit":0}),
+        json!({"offset":-1}),
+        json!({"lookbackDays":8}),
+    ] {
+        c.denied("get_taildrop_status", args).await;
+    }
+    assert!(c.requests.lock().unwrap().is_empty());
+    let t = c.tool("get_taildrop_status", json!({})).await;
+    assert_eq!(t["administrativePolicy"]["reason"], "permissionDenied");
+    assert!(
+        t["administrativePolicy"]["enabled"].is_null()
+            && t["localCapability"].is_null()
+            && t["destinations"].is_null()
+    );
+    assert!(!t.to_string().contains("sensitive"));
+    assert_only_token_post(&c);
 }

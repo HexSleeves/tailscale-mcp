@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { jsonContent, toMcpError } from "../../observability/errors.js";
 import { requireRisk } from "../../security/scopes.js";
+import { epochNanos, taildropSchema } from "../../tailscale/taildrop.js";
 import { DeviceSummarySchema, normalizeDevice } from "../schemas/tailscale.js";
 import type { ServerWithTools, ToolContext } from "./types.js";
 
@@ -65,6 +66,20 @@ export function registerDiagnostics(
       },
     );
   }
+
+  read(
+    "get_taildrop_status",
+    "Inspect verified local Taildrop destinations and the last successful file sharing change in the audit window. Historical evidence can be stale.",
+    z.object({
+      lookbackDays: z.int().min(1).max(7).default(1),
+      daysAgo: z.int().min(0).max(89).default(0),
+      offset: z.int().min(0).max(2147483647).default(0),
+      limit: z.int().min(1).max(500).default(100),
+    }),
+    taildropSchema,
+    ({ lookbackDays, daysAgo, offset, limit }) =>
+      svc.getTaildropStatus(lookbackDays, daysAgo, offset, limit),
+  );
 
   read(
     "tailnet_health",
@@ -280,12 +295,4 @@ function policyPassed(details: unknown): boolean {
 
 function firstToken(hujson: string): string | undefined {
   return hujson.replace(/\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\//gy, "")[0];
-}
-
-// Date.parse keeps milliseconds; the audit API accepts nanoseconds.
-function epochNanos(timestamp: string): bigint {
-  const fraction = /\.(\d+)/.exec(timestamp);
-  const whole = fraction ? timestamp.replace(fraction[0], "") : timestamp;
-  const nanos = (fraction?.[1] ?? "").padEnd(9, "0");
-  return BigInt(Date.parse(whole)) * 1_000_000n + BigInt(nanos);
 }

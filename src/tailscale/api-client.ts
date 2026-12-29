@@ -72,8 +72,9 @@ export class TailscaleApiClient {
     });
   }
 
-  async configurationLogs(start: string, end: string) {
+  async configurationLogs(start: string, end: string, events: string[] = []) {
     const query = new URLSearchParams({ start, end });
+    for (const event of events) query.append("event", event);
     return this.request<unknown>(
       `/tailnet/${this.tailnet}/logging/configuration?${query}`,
       { maxBytes: AUDIT_LOG_MAX_BYTES },

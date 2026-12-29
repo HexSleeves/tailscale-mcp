@@ -31,6 +31,29 @@ async fn overlapping_device_writes_share_a_lock_only_for_the_same_id() {
     assert!(second.try_lock().is_ok());
 }
 
+#[derive(Debug)]
+struct HttpFailure(reqwest::StatusCode, String);
+impl std::fmt::Display for HttpFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Tailscale returned {}", self.0)?;
+        if !self.1.is_empty() {
+            write!(f, ": {}", self.1)?;
+        }
+        Ok(())
+    }
+}
+impl std::error::Error for HttpFailure {}
+pub(crate) fn failure_reason(error: &anyhow::Error) -> &'static str {
+    match error.downcast_ref::<HttpFailure>().map(|e| e.0.as_u16()) {
+        Some(401 | 403) => "permissionDenied",
+        Some(404) => "unsupported",
+        Some(429 | 500..=599) => "temporaryFailure",
+        Some(_) => "requestFailed",
+        None if error.is::<reqwest::Error>() => "temporaryFailure",
+        None => "invalidResponse",
+    }
+}
+
 pub struct Backend {
     writes: DeviceLocks,
     base: Url,
@@ -202,8 +225,7 @@ impl Backend {
                         .map(|s| log::redact(s, Some(&token)))
                 })
                 .unwrap_or_default();
-            ensure!(!detail.is_empty(), "Tailscale returned {status}");
-            bail!("Tailscale returned {status}: {detail}");
+            return Err(HttpFailure(status, detail).into());
         }
         let text = response.text().await.context("Tailscale response failed")?;
         if text.is_empty() {

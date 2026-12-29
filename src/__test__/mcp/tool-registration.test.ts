@@ -57,6 +57,7 @@ const ACL_TOOL_NAMES = [
 ];
 
 const ALL_TOOL_NAMES = [
+  "get_taildrop_status",
   "tailnet_health",
   "diagnose_device",
   "list_local_peers",

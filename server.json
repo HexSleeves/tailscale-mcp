@@ -7,13 +7,13 @@
     "type": "git"
   },
   "version_detail": {
-    "version": "2.1.0"
+    "version": "2.2.0"
   },
   "packages": [
     {
       "registry_name": "npm",
       "name": "@hexsleeves/tailscale-mcp-server",
-      "version": "2.1.0",
+      "version": "2.2.0",
       "runtime_arguments": [],
       "environment_variables": [
         {
@@ -36,6 +36,16 @@
           "description": "Tailnet name or '-' to use the default tailnet for the authenticated user.",
           "required": false,
           "default": "-"
+        },
+        {
+          "name": "TAILSCALE_ORGANIZATION_NAME",
+          "description": "Optional organization label supplied by the operator.",
+          "required": false
+        },
+        {
+          "name": "TAILSCALE_LEGACY_ID",
+          "description": "Optional legacy identifier from the Tailscale General page.",
+          "required": false
         },
         {
           "name": "TAILSCALE_ALLOWED_TOOL_RISK",

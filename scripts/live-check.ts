@@ -11,6 +11,7 @@ import {
   DevicesOutputSchema,
   TailnetOutputSchema,
 } from "../src/mcp/schemas/tool-results.js";
+import { taildropSchema } from "../src/tailscale/taildrop.js";
 
 const {
   TAILSCALE_LIVE_TEST,
@@ -109,6 +110,20 @@ try {
       }),
     })
     .parse(await call("manage_file_sharing", { operation: "get_status" }));
+  const drop = taildropSchema.parse(await call("get_taildrop_status"));
+  assert.equal(drop.localCapability, sharing.fileSharingAvailable ?? null);
+  if (restOnly) assert.equal(drop.destinations, null);
+  if (requireLocal) {
+    assert(drop.destinations);
+    assert(drop.destinations.eligible <= drop.destinations.total);
+    if (drop.destinations.eligible > 0 && drop.localCapability)
+      assert.equal(drop.canSendNow, true);
+  }
+  if (process.argv.includes("--require-audit"))
+    assert(
+      drop.administrativePolicy.source === "audit" ||
+        drop.administrativePolicy.reason === "noEvents",
+    );
   step = "tailscale://tailnet/summary";
   const { contents } = await client.readResource({ uri: step });
   const content = contents[0];
@@ -117,6 +132,14 @@ try {
   step = "summary consistency";
   for (const summary of [tailnet, resource]) {
     assert.deepEqual(new Set(summary.devices.map((device) => device.id)), ids);
+    assert(summary.identity);
+    assert.deepEqual(summary.identity, tailnet.identity);
+    assert.equal(summary.identity.tailnetId, summary.id ?? null);
+    assert.equal(
+      summary.identity.organizationId,
+      summary.organizationId ?? null,
+    );
+    assert.deepEqual(summary.unavailableReasons, tailnet.unavailableReasons);
     assert.equal(summary.magicDNS, data.magicDNS);
     assert(!summary.unavailable.includes("magicDNS"));
     assert.equal(summary.complete, summary.unavailable.length === 0);
@@ -166,6 +189,9 @@ try {
       assert.equal(summary.sources.organizationId, "rest");
     }
   }
+  console.log(
+    `Taildrop destinations ${drop.destinations?.eligible ?? "unknown"}/${drop.destinations?.total ?? "unknown"}, audit ${drop.administrativePolicy.reason ?? drop.administrativePolicy.source}.`,
+  );
   console.log(
     `${npm ? "npm" : "Rust"} v${version}: ${tools.length} tools, ${inventory.total} devices. Health, DNS and Taildrop agree. Lock ${tailnet.sources.networkLockEnabled}, capability ${tailnet.sources.fileSharingAvailable}, org ID ${tailnet.sources.organizationId}. Unavailable: ${tailnet.unavailable.join(", ") || "none"}.`,
   );

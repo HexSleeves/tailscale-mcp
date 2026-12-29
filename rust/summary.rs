@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::HashSet;
 
-const CAPABILITY: &str = "https://tailscale.com/cap/file-sharing";
+pub(crate) const CAPABILITY: &str = "https://tailscale.com/cap/file-sharing";
 const ORIGINAL_FIELDS: [&str; 6] = [
     "name",
     "organization",
@@ -88,7 +88,7 @@ impl Backend {
         serde_json::from_str(&raw).ok()
     }
 
-    async fn local_profile(&self, selector: &str, devices: &[V]) -> Option<V> {
+    pub(crate) async fn local_profile(&self, selector: &str, devices: &[V]) -> Option<V> {
         if !stable_id(selector) && !devices.iter().any(|d| d["isExternal"] == false) {
             return None;
         }
@@ -107,25 +107,26 @@ impl Backend {
             .then_some(enabled)
     }
 
-    async fn organization_tailnet(&self, id: &str) -> Option<V> {
+    async fn organization_tailnet(&self, id: Option<&str>) -> std::result::Result<V, &'static str> {
+        let id = id.ok_or("noVerifiedId")?;
         let base = "organizations/-/tailnets";
         let mut path = base.to_owned();
         let mut seen = HashSet::new();
         for _ in 0..10 {
-            let page = self.get(&path).await.ok()?;
-            let rows = page["tailnets"].as_array()?;
+            let page = self.get(&path).await.map_err(|e| api::failure_reason(&e))?;
+            let rows = page["tailnets"].as_array().ok_or("invalidResponse")?;
             if let Some(row) = rows.iter().find(|row| row["id"] == id) {
-                return Some(row.clone());
+                return Ok(row.clone());
             }
-            let cursor = text(&page["cursor"])?;
+            let cursor = text(&page["cursor"]).ok_or("noMatch")?;
             if !seen.insert(cursor.to_owned()) {
-                break;
+                return Err("noMatch");
             }
-            let query =
-                reqwest::Url::parse_with_params("https://localhost/", [("cursor", cursor)]).ok()?;
-            path = format!("{base}?{}", query.query()?);
+            let query = reqwest::Url::parse_with_params("https://localhost/", [("cursor", cursor)])
+                .map_err(|_| "invalidResponse")?;
+            path = format!("{base}?{}", query.query().ok_or("invalidResponse")?);
         }
-        None
+        Err("pageLimit")
     }
 
     pub(crate) async fn file_sharing_status(&self) -> V {
@@ -166,13 +167,20 @@ impl Backend {
         } else {
             text(&net["StableID"])
         };
+        let mut reasons = json!({});
+        if let Err(err) = &settings {
+            reasons["settings"] = json!(api::failure_reason(err));
+        }
         let settings = settings.unwrap_or_default();
+        if !settings.is_object() && reasons["settings"].is_null() {
+            reasons["settings"] = json!("invalidResponse");
+        }
         let dns = dns
             .ok()
             .filter(V::is_object)
             .unwrap_or_else(|| settings["dns"].clone());
         let (org, lock, magic) = tokio::join!(
-            async { self.organization_tailnet(id?).await },
+            self.organization_tailnet(id),
             async {
                 if local.is_object() {
                     self.lock_enabled(&local).await
@@ -191,6 +199,9 @@ impl Backend {
                     .or_else(|| settings["magicDNSEnabled"].as_bool())
             }
         );
+        if let Err(reason) = &org {
+            reasons["organizationId"] = json!(reason);
+        }
         let org = org.unwrap_or_default();
         let mut out = Summary(
             json!({"source":"rest","devices":inventory::normalize_devices(devices,true)?,"sources":{"devices":"rest"}}),
@@ -207,11 +218,33 @@ impl Backend {
             },
         );
         out.add("organizationId", text(&org["orgId"]).map(V::from), "rest");
-        out.add(
-            "organization",
-            text(&settings["organization"]).map(V::from),
-            "rest",
-        );
+        let label = setting("TAILSCALE_ORGANIZATION_NAME", "");
+        let label = label.trim();
+        if label.is_empty() {
+            out.add(
+                "organization",
+                text(&settings["organization"]).map(V::from),
+                "rest",
+            );
+        } else {
+            out.add("organization", Some(json!(label)), "configured");
+        }
+        let legacy = setting("TAILSCALE_LEGACY_ID", "");
+        let legacy = legacy.trim();
+        if legacy.is_empty() {
+            reasons["legacyId"] = json!("notConfigured");
+        }
+        out.0["sources"]["legacyId"] = json!(if legacy.is_empty() {
+            "unavailable"
+        } else {
+            "configured"
+        });
+        let suffix = text(&net["MagicDNSSuffix"]);
+        out.0["sources"]["dnsSuffix"] = json!(if suffix.is_some() {
+            "cli"
+        } else {
+            "unavailable"
+        });
         let name = text(&org["displayName"]).or_else(|| text(&settings["name"]));
         out.add(
             "name",
@@ -233,6 +266,21 @@ impl Backend {
                 .map(V::Bool),
             if lock.is_some() { "cli" } else { "rest" },
         );
+        if out.0["organizationId"].is_null() && reasons["organizationId"].is_null() {
+            reasons["organizationId"] = json!("notReported");
+        }
+        if out.0["organization"].is_null() {
+            reasons["organization"] = json!(reasons["settings"].as_str().unwrap_or("notReported"));
+        }
+        if out.0["fileSharing"].is_null() {
+            reasons["fileSharingPolicyEnabled"] =
+                json!(reasons["settings"].as_str().unwrap_or("unsupported"));
+        }
+        if local.is_null() {
+            reasons["localProfile"] = json!("unavailableOrUnverified");
+        }
+        out.0["unavailableReasons"] = reasons;
+        out.0["identity"] = json!({"tailnetId":id,"displayName":out.0["name"],"organizationId":out.0["organizationId"],"organizationName":out.0["organization"],"legacyId":(!legacy.is_empty()).then_some(legacy),"dnsSuffix":suffix});
         Ok(out.finish(settings.is_object()))
     }
 }

@@ -19,6 +19,8 @@ const EnvSchema = z
     MCP_HTTP_BEARER_TOKEN: z.string().min(32).optional(),
     MCP_ALLOWED_HOSTS: z.string().optional(),
     MCP_ALLOWED_ORIGINS: z.string().optional(),
+    TAILSCALE_ORGANIZATION_NAME: z.string().optional(),
+    TAILSCALE_LEGACY_ID: z.string().optional(),
     TAILSCALE_TAILNET: z.string().default("-"),
     TAILSCALE_API_BASE_URL: z
       .string()

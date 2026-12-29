@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-28
+
+### Added
+
+- Rust and npm expose `get_taildrop_status` with per-peer eligibility, paginated destinations and the last successful Taildrop change in a bounded audit window. A missing event leaves policy unknown.
+- Tailnet summaries include an identity object, optional configured organization and legacy labels, a verified DNS suffix and explanations for unavailable data. Existing summary fields remain available.
+- Read-only live checks verify identity and Taildrop results, with optional audit access validation.
+
 ## [2.1.0] - 2026-12-28
 
 ### Added

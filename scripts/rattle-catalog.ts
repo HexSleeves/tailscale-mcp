@@ -5,7 +5,11 @@ export async function catalogJson() {
   try {
     const catalog = {
       server: client.getServerVersion(),
-      tools: await client.listTools(),
+      tools: {
+        tools: (await client.listTools()).tools.filter(
+          (tool) => tool.name !== "get_taildrop_status",
+        ),
+      },
       resources: await client.listResources(),
       templates: await client.listResourceTemplates(),
       prompts: await client.listPrompts(),

@@ -1,7 +1,7 @@
 {
   "server": {
     "name": "tailscale-mcp-server",
-    "version": "2.1.0"
+    "version": "2.2.0"
   },
   "tools": {
     "tools": [
@@ -654,6 +654,47 @@
             "tailnet": {
               "type": "object",
               "properties": {
+                "identity": {
+                  "type": "object",
+                  "properties": {
+                    "tailnetId": {
+                      "type": ["string", "null"]
+                    },
+                    "displayName": {
+                      "type": ["string", "null"]
+                    },
+                    "organizationId": {
+                      "type": ["string", "null"]
+                    },
+                    "organizationName": {
+                      "type": ["string", "null"]
+                    },
+                    "legacyId": {
+                      "type": ["string", "null"]
+                    },
+                    "dnsSuffix": {
+                      "type": ["string", "null"]
+                    }
+                  },
+                  "required": [
+                    "tailnetId",
+                    "displayName",
+                    "organizationId",
+                    "organizationName",
+                    "legacyId",
+                    "dnsSuffix"
+                  ],
+                  "additionalProperties": false
+                },
+                "unavailableReasons": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
                 "source": {
                   "type": "string",
                   "const": "rest"

@@ -7,7 +7,7 @@ import type { TailscaleCliClient } from "./cli-client.js";
 
 type RecordValue = Record<string, unknown>;
 const stableId = /^T[a-zA-Z0-9]+CNTRL$/;
-const capability = "https://tailscale.com/cap/file-sharing";
+export const capability = "https://tailscale.com/cap/file-sharing";
 const originalFields = [
   "name",
   "organization",
@@ -17,15 +17,15 @@ const originalFields = [
   "networkLockEnabled",
 ] as const;
 
-function record(value: unknown): RecordValue | undefined {
+export function record(value: unknown): RecordValue | undefined {
   if (value && typeof value === "object" && !Array.isArray(value))
     return value as RecordValue;
   return undefined;
 }
-function text(value: unknown) {
+export function text(value: unknown) {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
-function bool(value: unknown) {
+export function bool(value: unknown) {
   return typeof value === "boolean" ? value : undefined;
 }
 function source(
@@ -35,7 +35,7 @@ function source(
   return value === undefined ? "unavailable" : origin;
 }
 
-async function localProfile(
+export async function localProfile(
   cli: TailscaleCliClient,
   selector: string,
   devices: unknown[],
@@ -73,6 +73,8 @@ async function localProfile(
     name: text(net?.Name),
     magicDNS: bool(net?.MagicDNSEnabled),
     caps: record(self.CapMap),
+    dnsSuffix: text(net?.MagicDNSSuffix),
+    peers: record(data.Peer),
   };
 }
 
@@ -90,20 +92,29 @@ async function lockEnabled(cli: TailscaleCliClient, profile: Profile) {
 }
 
 async function organizationTailnet(api: TailscaleApiClient, id?: string) {
-  if (!id) return;
+  if (!id) return { reason: "noVerifiedId" };
   const seen = new Set<string>();
   let cursor: string | undefined;
   for (let page = 0; page < 10; page++) {
     const response = await api.listOrganizationTailnets(cursor);
     const data = response.success ? record(response.data) : undefined;
-    if (!Array.isArray(data?.tailnets)) return;
+    if (!response.success)
+      return { reason: failureReason(response.statusCode) };
+    if (!Array.isArray(data?.tailnets)) return { reason: "invalidResponse" };
     const match = data.tailnets.map(record).find((row) => row?.id === id);
-    if (match) return match;
+    if (match) return { row: match };
     cursor = text(data.cursor);
-    if (!cursor || seen.has(cursor)) return;
+    if (!cursor || seen.has(cursor)) return { reason: "noMatch" };
     seen.add(cursor);
   }
-  return undefined;
+  return { reason: "pageLimit" };
+}
+
+export function failureReason(code?: number) {
+  if (code === 401 || code === 403) return "permissionDenied";
+  if (code === 404) return "unsupported";
+  if (!code || code === 429 || code >= 500) return "temporaryFailure";
+  return "requestFailed";
 }
 
 function sharing(settings: RecordValue | undefined, profile: Profile) {
@@ -142,6 +153,7 @@ export async function tailnetSummary(
   api: TailscaleApiClient,
   cli: TailscaleCliClient,
   selector: string,
+  labels: { organizationName?: string; legacyId?: string } = {},
 ): Promise<TailnetSummary> {
   const [tailnet, inventory, configuration] = await Promise.all([
     api.getTailnetSettings(),
@@ -166,16 +178,19 @@ export async function tailnetSummary(
   const profile = await localProfile(cli, selector, devices);
   const configured = stableId.test(selector);
   const id = configured ? selector : profile?.id;
-  const [org, lock] = await Promise.all([
+  const [lookup, lock] = await Promise.all([
     organizationTailnet(api, id),
     lockEnabled(cli, profile),
   ]);
+  const org = lookup.row;
+  const label = text(labels.organizationName?.trim());
+  const legacyId = text(labels.legacyId?.trim());
   const name = text(org?.displayName) ?? text(settings?.name);
   const { sources, ...fileSharing } = sharing(settings, profile);
   const fields = {
     id,
     name: name ?? profile?.name,
-    organization: text(settings?.organization),
+    organization: label ?? text(settings?.organization),
     organizationId: text(org?.orgId),
     dns,
     magicDNS: magic ?? profile?.magicDNS,
@@ -185,7 +200,31 @@ export async function tailnetSummary(
   const unavailable: TailnetSummary["unavailable"] = settings
     ? originalFields.filter((key) => fields[key] === undefined)
     : ["settings"];
+  const unavailableReasons: Record<string, string> = {};
+  if (!settings)
+    unavailableReasons.settings = tailnet.success
+      ? "invalidResponse"
+      : failureReason(tailnet.statusCode);
+  if (!fields.organizationId)
+    unavailableReasons.organizationId = lookup.reason ?? "notReported";
+  if (!fields.organization)
+    unavailableReasons.organization =
+      unavailableReasons.settings ?? "notReported";
+  if (fields.fileSharing === undefined)
+    unavailableReasons.fileSharingPolicyEnabled =
+      unavailableReasons.settings ?? "unsupported";
+  if (!profile) unavailableReasons.localProfile = "unavailableOrUnverified";
+  if (!legacyId) unavailableReasons.legacyId = "notConfigured";
   return {
+    identity: {
+      tailnetId: id ?? null,
+      displayName: fields.name ?? null,
+      organizationId: fields.organizationId ?? null,
+      organizationName: fields.organization ?? null,
+      legacyId: legacyId ?? null,
+      dnsSuffix: profile?.dnsSuffix ?? null,
+    },
+    unavailableReasons,
     source: "rest",
     devices: devices.map(normalizeDevice),
     complete: unavailable.length === 0,
@@ -196,7 +235,9 @@ export async function tailnetSummary(
       ...sources,
       id: source(id, org ? "rest" : configured ? "configured" : "cli"),
       name: source(fields.name, name ? "rest" : "cli"),
-      organization: source(fields.organization),
+      organization: source(fields.organization, label ? "configured" : "rest"),
+      legacyId: source(legacyId, "configured"),
+      dnsSuffix: source(profile?.dnsSuffix, "cli"),
       organizationId: source(fields.organizationId),
       dns: source(dns),
       magicDNS: source(fields.magicDNS, magic === undefined ? "cli" : "rest"),

@@ -4,6 +4,7 @@ mod http;
 mod inventory;
 mod log;
 mod summary;
+mod taildrop;
 mod tools;
 use anyhow::{Context, Result, bail, ensure};
 use api::Backend;

@@ -1,6 +1,6 @@
 # Tailscale MCP in Rattle
 
-This experimental port implements all 25 tools, the three static resources, the device URI template and both prompts from the [TypeScript server](../README.md). It speaks MCP over stdio and stateless HTTP. The executable embeds its catalog and runs independently of Bun, Node and the checkout.
+This experimental port implements the original 25 tools, the three static resources, the device URI template and both prompts from the [TypeScript server](../README.md). The v2.2 identity enrichment and `get_taildrop_status` are available in Rust and npm only. It speaks MCP over stdio and stateless HTTP. The executable embeds its catalog and runs independently of Bun, Node and the checkout.
 
 **Use local fixtures and synthetic credentials.** [Rattle is an unaudited research preview](https://github.com/anthropics/rattle). Keep the executable off production networks.
 

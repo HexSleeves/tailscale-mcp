@@ -8,14 +8,20 @@ import type { AppLogger } from "../observability/logger.js";
 import { type ApiResult, TailscaleApiClient } from "./api-client.js";
 import { TailscaleCliClient } from "./cli-client.js";
 import { fileSharingStatus, tailnetSummary } from "./summary.js";
+import { taildropStatus } from "./taildrop.js";
 
 export class TailscaleService {
   readonly api: TailscaleApiClient;
   readonly cli: TailscaleCliClient;
 
   private readonly selector: string;
+  private readonly labels: { organizationName?: string; legacyId?: string };
 
   private constructor(config: AppConfig, logger: AppLogger) {
+    this.labels = {
+      organizationName: config.TAILSCALE_ORGANIZATION_NAME,
+      legacyId: config.TAILSCALE_LEGACY_ID,
+    };
     this.selector = config.TAILSCALE_TAILNET;
     this.api = new TailscaleApiClient(config, logger);
     this.cli = new TailscaleCliClient(
@@ -154,7 +160,24 @@ export class TailscaleService {
   }
 
   async getTailnetSummary(): Promise<TailnetSummary> {
-    return tailnetSummary(this.api, this.cli, this.selector);
+    return tailnetSummary(this.api, this.cli, this.selector, this.labels);
+  }
+
+  async getTaildropStatus(
+    days: number,
+    daysAgo: number,
+    offset: number,
+    limit: number,
+  ) {
+    return taildropStatus(
+      this.api,
+      this.cli,
+      this.selector,
+      days,
+      daysAgo,
+      offset,
+      limit,
+    );
   }
 
   async getFileSharingStatus() {

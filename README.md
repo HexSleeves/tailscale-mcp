@@ -242,6 +242,7 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 | Tool | Description | Min risk |
 |------|-------------|----------|
 | `get_tailnet_info` | Get detailed information about the configured tailnet | `read` |
+| `get_taildrop_status` | Inspect local destination eligibility and the last successful Taildrop change in a selected audit window | `read` |
 | `manage_file_sharing` | Read local Taildrop capability and any available policy with `get_status` | `read` |
 | `manage_exit_nodes` | List exit nodes (`read`); set, clear, advertise, or stop advertising (`admin`) | `read` / `admin` |
 | `manage_webhooks` | List webhooks (`read`); create, delete, or test webhooks (`write`) | `read` / `write` |
@@ -286,7 +287,9 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 | `TAILSCALE_OAUTH_CLIENT_ID` | — | OAuth client ID (preferred auth method) |
 | `TAILSCALE_OAUTH_CLIENT_SECRET` | — | OAuth client secret (required with `CLIENT_ID`) |
 | `TAILSCALE_API_KEY` | — | Legacy API key fallback |
-| `TAILSCALE_TAILNET` | `-` | Tailnet name or `-` shorthand for the default tailnet |
+| `TAILSCALE_TAILNET` | `-` | Stable tailnet ID, tailnet name or `-` for the default tailnet |
+| `TAILSCALE_ORGANIZATION_NAME` | unset | Optional operator-supplied organization label |
+| `TAILSCALE_LEGACY_ID` | unset | Optional Legacy ID from the General page, if your tailnet has one |
 | `TAILSCALE_API_BASE_URL` | `https://api.tailscale.com` | Tailscale API base URL (https required except for localhost) |
 | `TAILSCALE_ALLOWED_TOOL_RISK` | `read` | Maximum allowed tool risk: `read`, `write`, or `admin` |
 | `TAILSCALE_HTTP_TIMEOUT_MS` | `30000` | Milliseconds per API or OAuth request, including the response body. Token and API requests have separate deadlines. |
@@ -322,6 +325,16 @@ Both stdio and HTTP support 2025 initialization and 2026-07-28 per-request negot
 - Use `tailnet_health` for reported status counts. Unknown status is counted separately. `diagnose_device` takes `{"deviceId":"node-id"}` and also requires `devices:routes:read`. Pending routes may be intentional. Neither tool probes connectivity. `device_key_expiry` accepts `{"days":30}` (default 30, range 0–365), includes already expired device keys and counts disabled or unknown expirations separately.
 - `preview_device_tags` accepts `{"deviceId":"node-id","tags":["tag:web"]}`. It shows additions and removals without checking tag ownership. `validate_policy` accepts `{"policy":"{\"acls\":[] }"}` and sends the proposal to the validation endpoint. Grant `policy_file:read` with `devices:core:read` and `devices:posture_attributes:read`. Existing `manage_acl` validation retains its write gate.
 - `configuration_history` requires `logs:configuration:read`. Try `{"start":"2026-01-01T00:00:00Z","end":"2026-01-01T01:00:00Z","limit":50}` with a recent interval. The server permits up to 24 hours and returns the last 1–500 events (default 50) with actor and target metadata. It omits raw before/after values. Treat device names and identities as sensitive.
+
+### Identity and Taildrop diagnostics
+
+The summary tool and resource expose `identity` with `tailnetId`, `displayName`, `organizationId`, `organizationName`, `legacyId` and `dnsSuffix`. Unknown identity values are `null`. Configured labels are marked `configured` in `sources` and never establish membership. The [Legacy ID](https://tailscale.com/docs/concepts/tailnet-name) may contain a personal email. Only configure values you want to share with clients. See `unavailableReasons` for missing permissions, unavailable profiles, unsupported fields and temporary request failures.
+
+Call `get_taildrop_status` with `{}` to read the last 24 hours of [configuration audit logs](https://tailscale.com/docs/features/logging/audit-logging) and inspect the verified CLI peer list. The tool sends no files. It needs `logs:configuration:read` for audit evidence and `devices:core:read` for local matching. These reads fail independently.
+
+- `administrativePolicy.enabled` is the last successful enable or disable event in that window. Check `lastChanged`, `start`, `end` and `source`. An empty window gives `null` and `noEvents`. Confirm the current **Send Files** toggle on the [General page](https://login.tailscale.com/admin/settings/general). History never overrides live capability or the summary policy.
+- Use `{"lookbackDays":7,"daysAgo":7}` for the preceding week. Windows span 1–7 days, end 0–89 days ago, and must fit within 90 days. Smaller windows reduce the risk of upstream timeouts.
+- `destinations.devices` includes the peer ID, name and status reported by the CLI. Counts cover the entire peer list. Pass `offset` and `limit` (default 100, maximum 500) to page through it. `canSendNow` combines the local capability with eligible peers and may be `null` if evidence is missing. A positive result does not guarantee delivery. Hosted deployments without a verified CLI return `null` for local diagnostics.
 
 Mutations require explicit payloads. Only `clear` clears the local exit node. Advertising or withdrawing routes requires both `deviceId` and a nonempty `routes` array. Explicit false and empty replacement lists are preserved.
 
@@ -384,7 +397,7 @@ Once the server is connected to your MCP client, try these:
 
 ## Development
 
-The [experimental Rattle port](rattle/README.md) builds a standalone Linux x86-64 server with the same 25 tools, resources, prompts and two MCP transports. Its guide covers the compiler, native dependencies, verification limits and loopback tests.
+The [experimental Rattle port](rattle/README.md) builds a standalone Linux x86-64 server with the original 25 tools, resources, prompts and two MCP transports. Rust and npm also include `get_taildrop_status` for a total of 26 tools. Its guide covers the compiler, native dependencies, verification limits and loopback tests.
 
 ```bash
 cargo fmt --check

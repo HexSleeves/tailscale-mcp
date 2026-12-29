@@ -20,6 +20,17 @@ export type DeviceSummary = z.infer<typeof DeviceSummarySchema>;
 
 export const inventoryStatus = { source: "rest", complete: true } as const;
 export const TailnetSummarySchema = z.object({
+  identity: z
+    .object({
+      tailnetId: z.string().nullable(),
+      displayName: z.string().nullable(),
+      organizationId: z.string().nullable(),
+      organizationName: z.string().nullable(),
+      legacyId: z.string().nullable(),
+      dnsSuffix: z.string().nullable(),
+    })
+    .optional(),
+  unavailableReasons: z.record(z.string(), z.string()).optional(),
   source: z.literal("rest"),
   complete: z.boolean(),
   unavailable: z.array(

@@ -175,7 +175,7 @@ bun run build
 TAILSCALE_LIVE_TEST=1 bun --no-env-file scripts/live-check.ts --npm
 ```
 
-The check starts the local server over stdio at read risk. It compares device IDs and health totals, then verifies MagicDNS against DNS preferences in both the summary tool and resource. It also checks field sources and compares Taildrop status against both summaries. Add `--rest-only` to simulate a container without the CLI or `--require-local` to require a verified local profile, Tailnet Lock and Taildrop capability. Add `--require-organization` to require the optional organization ID with `tailnets:read`. A device joining or leaving between reads can invalidate the comparison. Output includes counts and unavailable field names. The script suppresses server stderr and raw responses.
+The check starts the local server over stdio at read risk. It compares device IDs and health totals, then verifies MagicDNS against DNS preferences in both the summary tool and resource. It also checks field sources and compares Taildrop status against both summaries. Add `--rest-only` to simulate a container without the CLI or `--require-local` to require a verified local profile, Tailnet Lock and Taildrop capability. Add `--require-organization` to require the optional organization ID with `tailnets:read`. Add `--require-audit` to verify that the Taildrop audit query succeeds, including windows with no events. A device joining or leaving between reads can invalidate the comparison. Output includes counts and unavailable field names. The script suppresses server stderr and raw responses.
 
 ## Release Process
 
