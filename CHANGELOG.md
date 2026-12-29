@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-28
+
+### Fixed
+
+- Rust and npm now read DNS configuration and MagicDNS from Tailscale's DNS endpoints for both `get_tailnet_info` and `tailscale://tailnet/summary`. A disabled MagicDNS setting stays `false`. Device inventory remains available when optional settings cannot be read.
+
+### Added
+
+- An opt-in, read-only live check verifies device inventory, health counts and DNS results through MCP on either implementation.
+
 ## [2.0.0] - 2026-12-28
 
 ### Migration

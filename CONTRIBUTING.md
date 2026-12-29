@@ -164,6 +164,19 @@ Please keep PRs focused. Unrelated cleanup belongs in a separate PR.
 
 ---
 
+## Optional live tailnet check
+
+Run this separately from the offline tests. Export `TAILSCALE_TAILNET` for the intended network and supply `TAILSCALE_OAUTH_CLIENT_ID` and `TAILSCALE_OAUTH_CLIENT_SECRET` or `TAILSCALE_API_KEY` through your secret manager. Use a credential with read access to devices, DNS and settings. The test contacts the production Tailscale API and never requests a configuration change.
+
+```sh
+cargo build --locked
+TAILSCALE_LIVE_TEST=1 bun --no-env-file scripts/live-check.ts
+bun run build
+TAILSCALE_LIVE_TEST=1 bun --no-env-file scripts/live-check.ts --npm
+```
+
+The check starts the local server over stdio at read risk. It compares device IDs and health totals, then verifies MagicDNS against DNS preferences in both the summary tool and resource. A device joining or leaving between reads can invalidate the comparison. Output includes counts and unavailable field names. The script suppresses server stderr and raw responses.
+
 ## Release Process
 
 Releases are automated via GitHub Actions. No manual npm or Docker publish steps are needed.

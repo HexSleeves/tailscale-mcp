@@ -150,27 +150,36 @@ export class TailscaleService {
   }
 
   async getTailnetSummary(): Promise<TailnetSummary> {
-    const [tailnet, devices] = await Promise.all([
+    const [tailnet, devices, configuration] = await Promise.all([
       this.api.getTailnetSettings(),
       this.listDevices(),
+      this.api.getDNSConfiguration(),
     ]);
-    const fetched =
-      tailnet.success &&
-      !!tailnet.data &&
-      typeof tailnet.data === "object" &&
-      !Array.isArray(tailnet.data);
-    const record = fetched ? (tailnet.data as Record<string, unknown>) : {};
+    const settings = tailnet.success ? asRecord(tailnet.data) : undefined;
+    const record = settings ?? {};
+    const dns =
+      (configuration.success ? asRecord(configuration.data) : undefined) ??
+      asRecord(record.dns);
+    let magicDNS = asRecord(dns?.preferences)?.magicDNS;
+    if (typeof magicDNS !== "boolean") {
+      const preferences = await this.api.getDNSPreferences();
+      magicDNS = preferences.success
+        ? asRecord(preferences.data)?.magicDNS
+        : undefined;
+    }
     const fields = {
       name: typeof record.name === "string" ? record.name : undefined,
       organization:
         typeof record.organization === "string"
           ? record.organization
           : undefined,
-      dns: record.dns ?? undefined,
+      dns,
       magicDNS:
-        typeof record.magicDNSEnabled === "boolean"
-          ? record.magicDNSEnabled
-          : undefined,
+        typeof magicDNS === "boolean"
+          ? magicDNS
+          : typeof record.magicDNSEnabled === "boolean"
+            ? record.magicDNSEnabled
+            : undefined,
       fileSharing:
         typeof record.fileSharing === "boolean"
           ? record.fileSharing
@@ -180,7 +189,7 @@ export class TailscaleService {
           ? record.networkLockEnabled
           : undefined,
     };
-    const unavailable: TailnetSummary["unavailable"] = fetched
+    const unavailable: TailnetSummary["unavailable"] = settings
       ? summaryFields.filter((field) => fields[field] === undefined)
       : ["settings"];
 
@@ -192,6 +201,13 @@ export class TailscaleService {
       devices,
     };
   }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return undefined;
 }
 
 const summaryFields = [

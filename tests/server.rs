@@ -37,6 +37,14 @@ async fn fixture(
         axum::http::StatusCode::OK,
         Json(match path.as_str() {
             "/api/v2/tailnet/-/dns/nameservers" => V::Null,
+            "/api/v2/tailnet/-/dns/configuration" => {
+                json!({"preferences":{"magicDNS":false},"searchPaths":[]})
+            }
+            "/api/v2/tailnet/limited/devices" => json!({"devices":[device]}),
+            "/api/v2/tailnet/limited/settings" | "/api/v2/tailnet/limited/dns/configuration" => {
+                V::Null
+            }
+            "/api/v2/tailnet/limited/dns/preferences" => json!({"magicDNS":true}),
             "/api/v2/tailnet/-/settings" => {
                 json!({"name":null,"organization":3,"fileSharing":false})
             }
@@ -179,16 +187,12 @@ async fn settings_availability_matches_the_resource() {
     let summary = &info["tailnet"];
     assert_eq!(summary["complete"], false);
     assert_eq!(summary["fileSharing"], false);
+    assert_eq!(summary["magicDNS"], false);
+    assert_eq!(summary["dns"]["searchPaths"], json!([]));
     assert!(summary.get("name").is_none() && summary.get("organization").is_none());
     assert_eq!(
         summary["unavailable"],
-        json!([
-            "name",
-            "organization",
-            "dns",
-            "magicDNS",
-            "networkLockEnabled"
-        ])
+        json!(["name", "organization", "networkLockEnabled"])
     );
     let resource = c
         .rpc(
@@ -202,6 +206,19 @@ async fn settings_availability_matches_the_resource() {
     );
     let data: V = serde_json::from_str(resource["contents"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(&data, summary);
+    assert_only_token_post(&c);
+}
+
+#[tokio::test]
+async fn preferences_survive_unavailable_settings_and_dns_configuration() {
+    let mut c = Client::with_env("read", &[("TAILSCALE_TAILNET", "limited")]).await;
+    let info = c.tool("get_tailnet_info", json!({})).await;
+    let summary = &info["tailnet"];
+    assert_eq!(summary["magicDNS"], true);
+    assert!(summary.get("dns").is_none());
+    assert_eq!(summary["unavailable"], json!(["settings"]));
+    assert_eq!(summary["complete"], false);
+    assert_eq!(summary["devices"][0]["id"], "a");
     assert_only_token_post(&c);
 }
 

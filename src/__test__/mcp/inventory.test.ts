@@ -8,6 +8,8 @@ test("inventory tools and resources surface API errors without consulting the CL
     config: makeConfig(),
     logger: silentLogger,
   });
+  service.api.getDNSConfiguration = async () => ({ success: false });
+  service.api.getDNSPreferences = async () => ({ success: false });
   service.api.getTailnetSettings = async () => ({
     success: true,
     data: { name: "test" },
@@ -54,6 +56,8 @@ test("a failed CLI cannot mask an API failure or produce a successful empty summ
     config: makeConfig(),
     logger: silentLogger,
   });
+  service.api.getDNSConfiguration = async () => ({ success: false });
+  service.api.getDNSPreferences = async () => ({ success: false });
   service.api.getTailnetSettings = async () => ({
     success: false,
     error: "metadata unavailable",
@@ -79,6 +83,8 @@ test("empty REST inventory stays authoritative when local peers exist and settin
   const peers = mock(async () => ({ success: true, data: [sampleDevice] }));
   svc.cli.listDevices = peers;
   svc.api.listDevices = async () => ({ success: true, data: [] });
+  svc.api.getDNSConfiguration = async () => ({ success: false });
+  svc.api.getDNSPreferences = async () => ({ success: false });
   svc.api.getTailnetSettings = async () => ({
     success: false,
     error: "forbidden",

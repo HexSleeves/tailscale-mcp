@@ -158,38 +158,53 @@ impl Backend {
         normalize_devices(self.raw_devices(full).await?, true)
     }
     async fn summary(&self) -> Result<V> {
-        let path = format!("{}/settings", self.tail);
-        let (settings, devices) = tokio::join!(self.get(&path), self.devices(false));
-        let settings = settings.unwrap_or_default();
+        let settings_path = format!("{}/settings", self.tail);
+        let dns_path = format!("{}/dns/configuration", self.tail);
+        let (settings, dns, devices) = tokio::join!(
+            self.get(&settings_path),
+            self.get(&dns_path),
+            self.devices(false)
+        );
         let mut out = json!({"source":"rest","devices":devices?});
+        let settings = settings.unwrap_or_default();
+        let dns = dns
+            .ok()
+            .filter(V::is_object)
+            .unwrap_or_else(|| settings["dns"].clone());
+        let magic = match dns["preferences"]["magicDNS"].as_bool() {
+            Some(value) => Some(value),
+            None => self
+                .get(&format!("{}/dns/preferences", self.tail))
+                .await
+                .ok()
+                .and_then(|v| v["magicDNS"].as_bool())
+                .or_else(|| settings["magicDNSEnabled"].as_bool()),
+        };
         let mut unavailable = Vec::new();
-        if settings.is_object() {
-            for key in [
-                "name",
+        for (key, value) in [
+            ("name", settings["name"].as_str().map(V::from)),
+            (
                 "organization",
-                "dns",
-                "magicDNS",
+                settings["organization"].as_str().map(V::from),
+            ),
+            ("dns", dns.is_object().then_some(dns)),
+            ("magicDNS", magic.map(V::Bool)),
+            (
                 "fileSharing",
+                settings["fileSharing"].as_bool().map(V::Bool),
+            ),
+            (
                 "networkLockEnabled",
-            ] {
-                let field = if key == "magicDNS" {
-                    "magicDNSEnabled"
-                } else {
-                    key
-                };
-                let value = &settings[field];
-                let usable = match key {
-                    "name" | "organization" => value.is_string(),
-                    "dns" => !value.is_null(),
-                    _ => value.is_boolean(),
-                };
-                if usable {
-                    out[key] = value.clone();
-                } else {
-                    unavailable.push(key);
-                }
+                settings["networkLockEnabled"].as_bool().map(V::Bool),
+            ),
+        ] {
+            if let Some(value) = value {
+                out[key] = value;
+            } else if settings.is_object() {
+                unavailable.push(key);
             }
-        } else {
+        }
+        if !settings.is_object() {
             unavailable.push("settings");
         }
         out["complete"] = json!(unavailable.is_empty());

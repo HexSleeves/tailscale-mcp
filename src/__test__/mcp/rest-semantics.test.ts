@@ -126,6 +126,8 @@ test("validate_policy fails on HTTP 200 test failures and explicit negative verd
 test("tailnet summary is complete only when settings supply every field", async () => {
   const svc = await service();
   svc.api.listDevices = async () => ({ success: true, data: [] });
+  svc.api.getDNSConfiguration = async () => ({ success: false });
+  svc.api.getDNSPreferences = async () => ({ success: false });
   svc.api.getTailnetSettings = async () => ({
     success: true,
     data: { fileSharing: true },
@@ -245,6 +247,11 @@ test("local peers keep CLI Tags", async () => {
 test("tailnet summary marks null or wrong-typed settings unavailable", async () => {
   const svc = await service();
   svc.api.listDevices = async () => ({ success: true, data: [] });
+  svc.api.getDNSConfiguration = async () => ({ success: true, data: [] });
+  svc.api.getDNSPreferences = async () => ({
+    success: true,
+    data: { magicDNS: "false" },
+  });
   svc.api.getTailnetSettings = async () => ({
     success: true,
     data: {
@@ -260,5 +267,41 @@ test("tailnet summary marks null or wrong-typed settings unavailable", async () 
     complete: false,
     unavailable: ["organization", "dns", "magicDNS"],
     fileSharing: false,
+  });
+});
+
+test("DNS configuration and preferences are independent of settings", async () => {
+  const svc = await service();
+  svc.api.listDevices = async () => ({ success: true, data: [] });
+  svc.api.getTailnetSettings = async () => ({
+    success: true,
+    data: { devicesApprovalOn: true },
+  });
+  const dns = { preferences: { magicDNS: false }, searchPaths: [] };
+  svc.api.getDNSConfiguration = async () => ({ success: true, data: dns });
+  const preferences = mock(async () => ({
+    success: true,
+    data: { magicDNS: true },
+  }));
+  svc.api.getDNSPreferences = preferences;
+  expect(await svc.getTailnetSummary()).toMatchObject({
+    dns,
+    magicDNS: false,
+    complete: false,
+    unavailable: ["name", "organization", "fileSharing", "networkLockEnabled"],
+  });
+  expect(preferences).not.toHaveBeenCalled();
+  svc.api.getTailnetSettings = async () => ({
+    success: false,
+    statusCode: 403,
+  });
+  svc.api.getDNSConfiguration = async () => ({
+    success: false,
+    statusCode: 403,
+  });
+  expect(await svc.getTailnetSummary()).toMatchObject({
+    magicDNS: true,
+    complete: false,
+    unavailable: ["settings"],
   });
 });

@@ -102,6 +102,10 @@ export class TailscaleApiClient {
     });
   }
 
+  async getDNSConfiguration(): Promise<ApiResult<unknown>> {
+    return this.request(`/tailnet/${this.tailnet}/dns/configuration`);
+  }
+
   async getDNSNameservers(): Promise<ApiResult<unknown>> {
     return this.request(`/tailnet/${this.tailnet}/dns/nameservers`);
   }
